@@ -5,7 +5,7 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-    --font-heading: var(--font-sans);
+    --font-heading: var(--font-display);
     --font-sans: var(--font-sans);
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
@@ -48,38 +48,44 @@
 }
 
 :root {
-    --background: oklch(1 0 0);
-    --foreground: oklch(0.145 0 0);
-    --card: oklch(1 0 0);
-    --card-foreground: oklch(0.145 0 0);
-    --popover: oklch(1 0 0);
-    --popover-foreground: oklch(0.145 0 0);
-    --primary: oklch(0.205 0 0);
-    --primary-foreground: oklch(0.985 0 0);
-    --secondary: oklch(0.97 0 0);
-    --secondary-foreground: oklch(0.205 0 0);
-    --muted: oklch(0.97 0 0);
-    --muted-foreground: oklch(0.556 0 0);
-    --accent: oklch(0.97 0 0);
-    --accent-foreground: oklch(0.205 0 0);
-    --destructive: oklch(0.577 0.245 27.325);
-    --border: oklch(0.922 0 0);
-    --input: oklch(0.922 0 0);
-    --ring: oklch(0.708 0 0);
-    --chart-1: oklch(0.87 0 0);
-    --chart-2: oklch(0.556 0 0);
-    --chart-3: oklch(0.439 0 0);
-    --chart-4: oklch(0.371 0 0);
-    --chart-5: oklch(0.269 0 0);
-    --radius: 0.625rem;
-    --sidebar: oklch(0.985 0 0);
-    --sidebar-foreground: oklch(0.145 0 0);
-    --sidebar-primary: oklch(0.205 0 0);
-    --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.97 0 0);
-    --sidebar-accent-foreground: oklch(0.205 0 0);
-    --sidebar-border: oklch(0.922 0 0);
-    --sidebar-ring: oklch(0.708 0 0);
+    /* Local font stacks — no remote font downloads (works offline/behind firewalls). */
+    --font-sans: ui-sans-serif, system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --font-display: "Cormorant Garamond", Georgia, "Times New Roman", Times, serif;
+
+    /* Haki palette — Design.md: warm cream base, terracotta + mustard accents,
+       charcoal ink. No cold grays, no blue. */
+    --background: #F6F2EC;
+    --foreground: #1B1A17;
+    --card: #FDFCFA;
+    --card-foreground: #1B1A17;
+    --popover: #FDFCFA;
+    --popover-foreground: #1B1A17;
+    --primary: #1B1A17;
+    --primary-foreground: #F6F2EC;
+    --secondary: #EDE7DE;
+    --secondary-foreground: #1B1A17;
+    --muted: #EDE7DE;
+    --muted-foreground: #6B6660;
+    --accent: #C1573E;
+    --accent-foreground: #F6F2EC;
+    --destructive: #A4553F;
+    --border: #E5DDD2;
+    --input: #E5DDD2;
+    --ring: #C1573E;
+    --chart-1: #C1573E;
+    --chart-2: #E3A23A;
+    --chart-3: #1B1A17;
+    --chart-4: #6B6660;
+    --chart-5: #E5DDD2;
+    --radius: 1rem;
+    --sidebar: #F6F2EC;
+    --sidebar-foreground: #1B1A17;
+    --sidebar-primary: #1B1A17;
+    --sidebar-primary-foreground: #F6F2EC;
+    --sidebar-accent: #EDE7DE;
+    --sidebar-accent-foreground: #1B1A17;
+    --sidebar-border: #E5DDD2;
+    --sidebar-ring: #C1573E;
 }
 
 .dark {
@@ -125,5 +131,32 @@
     }
   html {
     @apply font-sans;
+    background: var(--background);
     }
+  body {
+    font-feature-settings: "liga" 1;
+    }
+  /* Editorial type: hierarchy through size, space and color — not weight. */
+  h1, h2, h3, .font-heading {
+    font-family: var(--font-display), serif;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    line-height: 1.15;
+  }
+  .font-serif-display {
+    font-family: var(--font-display), serif;
+  }
+}
+
+/* Signature blob shapes (Design.md section 4) — soft, organic, restrained. */
+.blob {
+  border-radius: 38% 62% 55% 45% / 45% 38% 62% 55%;
+}
+.blob-alt {
+  border-radius: 62% 38% 45% 55% / 55% 62% 38% 45%;
+}
+
+/* Eyebrow label pattern */
+.eyebrow {
+  @apply text-[11px] font-medium uppercase tracking-[0.18em] text-muted-foreground;
 }

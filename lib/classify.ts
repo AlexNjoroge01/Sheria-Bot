@@ -1,0 +1,182 @@
+import { QUESTION_CATEGORIES, type QuestionCategory } from "@/lib/validation"
+import { groqChatJson, classifierModel } from "@/lib/groq"
+
+/**
+ * Classify the question (Blueprint Section 7, step 3).
+ * Keyword matching first — free and instant; ask the fast Groq model only
+ * when keywords can't resolve, and fall back to "general_rights" on failure
+ * so a model outage never blocks an answer.
+ */
+
+const KEYWORDS: Record<Exclude<QuestionCategory, "unclear">, string[]> = {
+  traffic_stop: [
+    "traffic",
+    "traffic_stop",
+    "roadblock",
+    "road block",
+    "roadblock",
+    "stop me at",
+    "stopped by a police",
+    "stopped by police",
+    "spot check",
+    "licence",
+    "driving licence",
+    "driving license",
+    "driver's licence",
+    "matatu",
+    "boda",
+    "uber",
+    "taxi",
+    "breathaly",
+    "drunk driving",
+    "dui",
+    "driving",
+    "vehicle",
+    "car search",
+    "moto",
+  ],
+  arrest: [
+    "arrest",
+    "arrested",
+    "arreste",
+    "handcuff",
+    "took me to the police",
+    "taken to the police",
+    "police station",
+    "charge me",
+    "charge him",
+    "charged with",
+    "sijui",
+    "chipewa",
+  ],
+  search: [
+    "search",
+    "searched",
+    "raid",
+    "warrant",
+    "rummage",
+    "my phone",
+    "my bag",
+    "my house",
+    "my car",
+    "property search",
+  ],
+  protest: [
+    "protest",
+    "protesting",
+    "protesters",
+    "demonstrat",
+    "march",
+    "tear gas",
+    "assembl",
+    "picket",
+    "maandamano",
+    "rally",
+  ],
+  detention: [
+    "detain",
+    "detained",
+    "detention",
+    "in custody",
+    "lockup",
+    "lock up",
+    "locked up",
+    "cell",
+    "remand",
+    "holding",
+    "overnight",
+    "24 hours",
+    "front desk",
+    "missing",
+  ],
+  general_rights: [
+    "rights",
+    "haki",
+    "complain",
+    "report a cop",
+    "misconduct",
+    "brutal",
+    "beat",
+    "hit me",
+    "slap",
+    "tortur",
+    "advisory",
+    "legal aid",
+    "should i do",
+    "what can i do",
+  ],
+}
+
+function keywordClassify(question: string): Exclude<QuestionCategory, "unclear"> | null {
+  const q = question.toLowerCase()
+  // Detention claims win over plain "arrested" when custody is also mentioned.
+  const scores = Object.entries(KEYWORDS).map(([category, words]) => {
+    let score = 0
+    for (const word of words) {
+      if (q.includes(word)) score += keywordCountEverywhere(q, word)
+    }
+    return { category: category as Exclude<QuestionCategory, "unclear">, score }
+  })
+  const best = scores.sort((a, b) => b.score - a.score)[0]
+  return best.score > 0 ? best.category : null
+}
+
+function keywordCountEverywhere(q: string, word: string): number {
+  let count = 0
+  let index = q.indexOf(word)
+  while (index !== -1) {
+    count += 1
+    index = q.indexOf(word, index + word.length)
+  }
+  return count
+}
+
+const CLASSIFIER_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    category: {
+      type: "string",
+      enum: QUESTION_CATEGORIES.filter((c) => c !== "unclear") as unknown as string[],
+    },
+  },
+  required: ["category"],
+  additionalProperties: false,
+}
+
+export async function classifyQuestion(question: string): Promise<QuestionCategory> {
+  const keyword = keywordClassify(question)
+  if (keyword) return keyword
+
+  try {
+    const result = await groqChatJson({
+      messages: [
+        {
+          role: "system",
+          content:
+            "Classify the user's question about a police/legal situation in Kenya into exactly one category. " +
+            "traffic_stop = traffic stops, driving, vehicles, roadblocks; arrest = being arrested; " +
+            "search = searches of person/vehicle/home/phone; protest = assemblies and demonstrations; " +
+            "detention = being held in custody after arrest; general_rights = anything else about one's rights.",
+        },
+        { role: "user", content: question },
+      ],
+      jsonSchema: CLASSIFIER_SCHEMA,
+      schemaName: "classification",
+      // gpt-oss models emit hidden reasoning before the JSON — budget for it.
+      maxTokens: 800,
+      // The classifier run uses its own (cheap, fast) model — not the full chain.
+      chainOverride: [classifierModel()],
+    })
+    const category = result.category
+    if (
+      typeof category === "string" &&
+      QUESTION_CATEGORIES.includes(category as QuestionCategory)
+    ) {
+      return category as QuestionCategory
+    }
+    return "general_rights"
+  } catch (error) {
+    console.error("[classify] falling back to general_rights:", error)
+    return "general_rights"
+  }
+}
