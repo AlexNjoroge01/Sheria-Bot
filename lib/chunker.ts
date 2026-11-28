@@ -12,12 +12,13 @@
 type Chunk = { sectionReference: string; text: string }
 
 /**
- * Token budget: Gemini embedding input caps at 2048 tokens; we target far
+ * Character budget: Gemini embedding input caps at 2,048 tokens; we target far
  * under that (~250 tokens ≈ 1,000 chars) for retrieval quality, with a hard
- * cap of ~2,400 chars (~600 tokens).
+ * cap well inside the token limit. Both values are env-configurable because
+ * they are corpus/embedding-model dependent (Blueprint global rules).
  */
-const TARGET_CHUNK_CHARS = 1_400
-const HARD_CAP_CHARS = 2_400
+const TARGET_CHUNK_CHARS = Number(process.env.CHUNK_TARGET_CHARS ?? 1_400)
+const HARD_CAP_CHARS = Number(process.env.CHUNK_HARD_CAP_CHARS ?? 2_400)
 
 const HEADING_RE =
   /^\s*(?:#{1,6}\s+)?((?:ARTICLE|Article|SECTION|Section|Part|SCHEDULE|Schedule|CAP|Cap\.?)\s+[0-9]+(?:[A-Za-z(){}]*)[A-Za-z]*(?:\s*[-–—:]\s*.{0,160})?)\s*$/
@@ -138,6 +139,7 @@ export function parseCorpusFile(raw: string): {
     sourceType: "constitution" | "act" | "standing_order" | "other"
     officialUrl: string | null
     lastVerified: string | null
+    corpusVersion: string | null
     tags: string[]
   }
   body: string
@@ -168,6 +170,7 @@ export function parseCorpusFile(raw: string): {
       sourceType,
       officialUrl: meta.official_url || null,
       lastVerified: meta.last_verified || null,
+      corpusVersion: meta.corpus_version || null,
       tags: (meta.tags ?? "")
         .split(",")
         .map((t) => t.trim())

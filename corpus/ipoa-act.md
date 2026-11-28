@@ -3,7 +3,8 @@ title: Independent Policing Oversight Authority Act, 2011 — complaints
 source_type: act
 official_url: https://www.ipoa.go.ke/
 last_verified: 2026-10-23
-tags: general_rights, protest, arrest
+corpus_version: 2026-10-23
+tags: complaint, general_rights
 -->
 
 # Independent Policing Oversight Authority (IPOA) Act, No. 35 of 2011 — selected provisions

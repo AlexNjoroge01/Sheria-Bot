@@ -3,6 +3,7 @@ title: Traffic Act (Cap. 403) — provisions on stops, licences and accidents
 source_type: act
 official_url: https://new.kenyalaw.org/akn/ke/act/1953/39/eng@2024-04-26
 last_verified: 2026-10-23
+corpus_version: 2026-10-23
 tags: traffic_stop
 -->
 

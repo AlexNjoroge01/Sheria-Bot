@@ -1,5 +1,7 @@
 import { QUESTION_CATEGORIES, type QuestionCategory } from "@/lib/validation"
-import { groqChatJson, classifierModel } from "@/lib/groq"
+import { groqChatJson, classifierModel, type UsageInfo } from "@/lib/groq"
+
+const CLASSIFIER_MAX_TOKENS = Number(process.env.CLASSIFIER_MAX_TOKENS ?? 800)
 
 /**
  * Classify the question (Blueprint Section 7, step 3).
@@ -34,6 +36,12 @@ const KEYWORDS: Record<Exclude<QuestionCategory, "unclear">, string[]> = {
     "vehicle",
     "car search",
     "moto",
+    "barabara",
+    "gari",
+    "leseni",
+    "nimefungwa",
+    "kizuizi",
+    "dereva",
   ],
   arrest: [
     "arrest",
@@ -48,6 +56,9 @@ const KEYWORDS: Record<Exclude<QuestionCategory, "unclear">, string[]> = {
     "charged with",
     "sijui",
     "chipewa",
+    "nimekamatwa",
+    "kamatwa",
+    "mbaroni",
   ],
   search: [
     "search",
@@ -60,6 +71,8 @@ const KEYWORDS: Record<Exclude<QuestionCategory, "unclear">, string[]> = {
     "my house",
     "my car",
     "property search",
+    "kuchunguza",
+    "utafutaji",
   ],
   protest: [
     "protest",
@@ -107,7 +120,8 @@ const KEYWORDS: Record<Exclude<QuestionCategory, "unclear">, string[]> = {
   ],
 }
 
-function keywordClassify(question: string): Exclude<QuestionCategory, "unclear"> | null {
+/** Keyword-only pass (free, instant). Exported so the eval harness can isolate retrieval. */
+export function keywordClassify(question: string): Exclude<QuestionCategory, "unclear"> | null {
   const q = question.toLowerCase()
   // Detention claims win over plain "arrested" when custody is also mentioned.
   const scores = Object.entries(KEYWORDS).map(([category, words]) => {
@@ -136,16 +150,20 @@ const CLASSIFIER_SCHEMA: Record<string, unknown> = {
   properties: {
     category: {
       type: "string",
-      enum: QUESTION_CATEGORIES.filter((c) => c !== "unclear") as unknown as string[],
+      enum: QUESTION_CATEGORIES as unknown as string[],
     },
   },
   required: ["category"],
   additionalProperties: false,
 }
 
-export async function classifyQuestion(question: string): Promise<QuestionCategory> {
+export async function classifyQuestion(
+  question: string,
+  options?: { allowLlm?: boolean; onUsage?: (info: UsageInfo) => void },
+): Promise<QuestionCategory> {
   const keyword = keywordClassify(question)
   if (keyword) return keyword
+  if (options?.allowLlm === false) return "general_rights"
 
   try {
     const result = await groqChatJson({
@@ -156,16 +174,18 @@ export async function classifyQuestion(question: string): Promise<QuestionCatego
             "Classify the user's question about a police/legal situation in Kenya into exactly one category. " +
             "traffic_stop = traffic stops, driving, vehicles, roadblocks; arrest = being arrested; " +
             "search = searches of person/vehicle/home/phone; protest = assemblies and demonstrations; " +
-            "detention = being held in custody after arrest; general_rights = anything else about one's rights.",
+            "detention = being held in custody after arrest; general_rights = anything else about one's rights; " +
+            "unclear = the question is too vague, is not about a police/legal situation, or you cannot classify it confidently.",
         },
         { role: "user", content: question },
       ],
       jsonSchema: CLASSIFIER_SCHEMA,
       schemaName: "classification",
       // gpt-oss models emit hidden reasoning before the JSON — budget for it.
-      maxTokens: 800,
+      maxTokens: CLASSIFIER_MAX_TOKENS,
       // The classifier run uses its own (cheap, fast) model — not the full chain.
       chainOverride: [classifierModel()],
+      onUsage: options?.onUsage,
     })
     const category = result.category
     if (
@@ -174,8 +194,11 @@ export async function classifyQuestion(question: string): Promise<QuestionCatego
     ) {
       return category as QuestionCategory
     }
-    return "general_rights"
+    return "unclear"
   } catch (error) {
+    // A provider outage is not the same as an inconclusive question: keep the
+    // system usable by falling back to general_rights rather than clarifying
+    // every non-keyword question during an outage.
     console.error("[classify] falling back to general_rights:", error)
     return "general_rights"
   }

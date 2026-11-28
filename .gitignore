@@ -38,3 +38,13 @@ pnpm-debug.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# eval artifacts (the README records the baseline summary)
+/eval/results/
+/eval/latest.json
+
+# source PDFs (large / manually downloaded; keep the manifest + README)
+/corpus-pdf/*.pdf
+
+# generated PDF drafts (review locally, then move reviewed files into corpus/)
+/corpus/drafts/

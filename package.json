@@ -12,7 +12,10 @@
     "typecheck": "tsc --noEmit",
     "db:migrate": "tsx scripts/db/migrate.ts",
     "db:seed": "tsx scripts/db/seed.ts",
-    "ingest": "tsx scripts/ingest.ts"
+    "ingest": "tsx scripts/ingest.ts",
+    "pdf:convert": "tsx scripts/pdf-to-md.ts",
+    "eval": "tsx scripts/eval.ts",
+    "test": "tsx --test \"tests/*.test.ts\""
   },
   "pnpm": {
     "onlyBuiltDependencies": [
@@ -48,6 +51,7 @@
     "prettier-plugin-tailwindcss": "^0.8.1",
     "tailwindcss": "^4",
     "tsx": "^4.23.15",
-    "typescript": "^5"
+    "typescript": "^5",
+    "unpdf": "^2.2.3"
   }
 }

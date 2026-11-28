@@ -19,7 +19,30 @@ export const askSchema = z.object({
     .trim()
     .min(3, "Ask a question so we can look up the law")
     .max(1000, "Please keep your question under 1000 characters"),
+  /**
+   * Stateless conversation memory: the client may send up to three prior
+   * {question, situation_summary} pairs. Never full answers, never persisted
+   * server-side. The server uses this only for query rewriting and prompt
+   * context.
+   */
+  history: z
+    .array(
+      z.object({
+        question: z.string().trim().min(3).max(500, "History question is too long"),
+        situation_summary: z
+          .string()
+          .trim()
+          .max(500, "History summary is too long"),
+      }),
+    )
+    .max(3, "At most three previous turns are allowed")
+    .optional(),
 })
+
+export type HistoryTurn = {
+  question: string
+  situation_summary: string
+}
 
 /** Canonical question categories (Blueprint 6.2 / 13) */
 export const QUESTION_CATEGORIES = [
@@ -37,6 +60,14 @@ export const uploadSchema = z.object({
   title: z.string().trim().min(2).max(300),
   sourceType: z.enum(["constitution", "act", "standing_order", "other"]),
   officialUrl: z.url().max(500).optional().or(z.literal("")),
+  tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+  lastVerifiedDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Use a date in YYYY-MM-DD format")
+    .refine((value) => {
+      const date = new Date(`${value}T00:00:00Z`)
+      return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
+    }, "Enter a real calendar date"),
   documentText: z.string().min(50, "Document text is too short to ingest"),
 })
 

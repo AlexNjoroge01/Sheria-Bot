@@ -41,9 +41,42 @@ export default async function AdminDashboardPage({
     `
   ) as Array<{ day: string; count: number }>
 
+  const generationByModel = (days > 0
+    ? await sql`
+        SELECT provider, model, count(*)::int AS requests,
+               coalesce(sum(total_tokens), 0)::int AS tokens
+        FROM generation_logs
+        WHERE created_at > now() - ${`${days} days`}::interval
+        GROUP BY provider, model ORDER BY requests DESC
+      `
+    : await sql`
+        SELECT provider, model, count(*)::int AS requests,
+               coalesce(sum(total_tokens), 0)::int AS tokens
+        FROM generation_logs
+        GROUP BY provider, model ORDER BY requests DESC
+      `) as Array<{ provider: string; model: string; requests: number; tokens: number }>
+
+  const generationTotals = (
+    days > 0
+      ? await sql`
+          SELECT count(*)::int AS requests,
+                 coalesce(sum(total_tokens), 0)::int AS tokens,
+                 coalesce(sum(total_tokens) FILTER (WHERE status = 'failed'), 0)::int AS failed_tokens
+          FROM generation_logs
+          WHERE created_at > now() - ${`${days} days`}::interval
+        `
+      : await sql`
+          SELECT count(*)::int AS requests,
+                 coalesce(sum(total_tokens), 0)::int AS tokens,
+                 coalesce(sum(total_tokens) FILTER (WHERE status = 'failed'), 0)::int AS failed_tokens
+          FROM generation_logs
+        `
+  ) as Array<{ requests: number; tokens: number; failed_tokens: number }>
+
   const unclear = byCategory.find((row) => row.category === "unclear")?.count ?? 0
   const total = Number(totals[0]?.total ?? 0)
   const maxDay = Math.max(1, ...perDay.map((row) => row.count))
+  const generated = generationTotals[0] ?? { requests: 0, tokens: 0, failed_tokens: 0 }
 
   return (
     <div className="grid gap-8">
@@ -110,6 +143,39 @@ export default async function AdminDashboardPage({
             quick-scenario phrasing.
           </p>
         )}
+      </section>
+
+      <section>
+        <p className="eyebrow">Models &amp; providers</p>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {generated.requests} generated answers · {generated.tokens.toLocaleString()} tokens
+          {generated.failed_tokens > 0
+            ? ` · ${generated.failed_tokens.toLocaleString()} tokens on failed attempts`
+            : ""}
+        </p>
+        {generationByModel.length === 0 ? (
+          <p className="mt-2 text-sm text-muted-foreground">No generation activity yet.</p>
+        ) : (
+          <div className="mt-3 grid gap-2">
+            {generationByModel.map((row) => (
+              <div
+                key={`${row.provider}:${row.model}`}
+                className="flex items-center justify-between rounded-2xl border border-border bg-card px-4 py-2.5 text-sm"
+              >
+                <div>
+                  <span className="text-foreground">{row.provider}</span>
+                  <span className="ml-2 text-muted-foreground">{row.model}</span>
+                </div>
+                <span className="text-muted-foreground">
+                  {row.requests} requests · {row.tokens.toLocaleString()} tokens
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+        <p className="mt-3 text-xs text-muted-foreground">
+          Provider/model and token counts only — no question or answer text is stored.
+        </p>
       </section>
 
       <section>

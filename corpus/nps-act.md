@@ -3,7 +3,8 @@ title: National Police Service Act, 2011 — arrest, search, use of force
 source_type: act
 official_url: https://new.kenyalaw.org/akn/ke/act/2011/11a/eng@2022-12-31
 last_verified: 2026-10-23
-tags: arrest, search, protest, detention
+corpus_version: 2026-10-23
+tags: general_rights
 -->
 
 # National Police Service Act, No. 11A of 2011 — selected provisions

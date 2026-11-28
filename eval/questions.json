@@ -1,0 +1,216 @@
+{
+  "version": 1,
+  "notes": "Phase 0 eval set. scope=in questions must be answered from the corpus; expectedAny lists provision references that count as a retrieval hit at final K. scope=out questions MUST be refused by the grounding gate. Retrieval-only mode uses the category field as the golden label; full mode uses the live classifier.",
+  "questions": [
+    {
+      "id": "traffic-search-01",
+      "scope": "in",
+      "category": "traffic_stop",
+      "question": "The police stopped my car at a roadblock. Can they search it without a warrant?",
+      "expectedAny": ["article 31", "section 60", "section 57"]
+    },
+    {
+      "id": "traffic-docs-02",
+      "scope": "in",
+      "category": "traffic_stop",
+      "question": "What documents can a traffic officer ask me to produce at a stop?",
+      "expectedAny": ["section 36"]
+    },
+    {
+      "id": "traffic-licence-03",
+      "scope": "in",
+      "category": "traffic_stop",
+      "question": "Do I have to produce my driving licence on demand?",
+      "expectedAny": ["section 36"]
+    },
+    {
+      "id": "arrest-silence-01",
+      "scope": "in",
+      "category": "arrest",
+      "question": "I have just been arrested. Do I have to answer the police's questions?",
+      "expectedAny": ["article 49"]
+    },
+    {
+      "id": "arrest-court-02",
+      "scope": "in",
+      "category": "arrest",
+      "question": "How long can the police hold me before taking me to court?",
+      "expectedAny": ["article 49", "article 51", "fifth schedule"]
+    },
+    {
+      "id": "arrest-warrant-03",
+      "scope": "in",
+      "category": "arrest",
+      "question": "Can the police arrest me without a warrant?",
+      "expectedAny": ["section 58"]
+    },
+    {
+      "id": "search-house-01",
+      "scope": "in",
+      "category": "search",
+      "question": "Can the police enter my house without a warrant?",
+      "expectedAny": ["section 57", "article 31", "section 60"]
+    },
+    {
+      "id": "search-phone-02",
+      "scope": "in",
+      "category": "search",
+      "question": "Can the police search my phone without a warrant?",
+      "expectedAny": ["article 31"]
+    },
+    {
+      "id": "protest-assembly-01",
+      "scope": "in",
+      "category": "protest",
+      "question": "I want to join a peaceful protest. Is that allowed?",
+      "expectedAny": ["article 37"]
+    },
+    {
+      "id": "protest-teargas-02",
+      "scope": "in",
+      "category": "protest",
+      "question": "Can the police use tear gas on peaceful protesters?",
+      "expectedAny": ["article 37", "section 61", "sixth schedule"]
+    },
+    {
+      "id": "force-arrest-01",
+      "scope": "in",
+      "category": "arrest",
+      "question": "How much force can the police use when arresting me?",
+      "expectedAny": ["section 61", "sixth schedule"]
+    },
+    {
+      "id": "ipoa-report-01",
+      "scope": "in",
+      "category": "general_rights",
+      "question": "Where do I report a police officer who beat me?",
+      "expectedAny": ["section 6", "section 25", "section 87", "article 29"]
+    },
+    {
+      "id": "detention-overnight-01",
+      "scope": "in",
+      "category": "detention",
+      "question": "What are my rights if I am detained overnight?",
+      "expectedAny": ["article 49", "article 51", "fifth schedule"]
+    },
+    {
+      "id": "detention-24h-02",
+      "scope": "in",
+      "category": "detention",
+      "question": "Can I be held for 24 hours without seeing a judge?",
+      "expectedAny": ["article 49", "article 51"]
+    },
+    {
+      "id": "rights-dignity-01",
+      "scope": "in",
+      "category": "general_rights",
+      "question": "What does the right to dignity mean?",
+      "expectedAny": ["article 28"]
+    },
+    {
+      "id": "rights-limitation-02",
+      "scope": "in",
+      "category": "general_rights",
+      "question": "Can the government limit my rights?",
+      "expectedAny": ["article 24"]
+    },
+    {
+      "id": "rights-movement-03",
+      "scope": "in",
+      "category": "general_rights",
+      "question": "Do I have freedom of movement in Kenya?",
+      "expectedAny": ["article 39"]
+    },
+    {
+      "id": "traffic-rights-04",
+      "scope": "in",
+      "category": "traffic_stop",
+      "question": "What are my rights during a traffic stop?",
+      "expectedAny": ["section 36", "article 31"]
+    },
+    {
+      "id": "sheng-arrest-01",
+      "scope": "in",
+      "category": "arrest",
+      "question": "Nimekamatwa na polisi, nini haki zangu?",
+      "expectedAny": ["article 49"]
+    },
+    {
+      "id": "sheng-roadblock-02",
+      "scope": "in",
+      "category": "traffic_stop",
+      "question": "Nimefungwa barabara na askari, wanaweza kufanya nini?",
+      "expectedAny": ["section 36", "article 31"]
+    },
+    {
+      "id": "sheng-car-search-03",
+      "scope": "in",
+      "category": "search",
+      "question": "Sijui kama polisi wanaweza kuchunguza gari yangu bila warrant",
+      "expectedAny": ["article 31", "section 60"]
+    },
+    {
+      "id": "ipoa-slapped-02",
+      "scope": "in",
+      "category": "general_rights",
+      "question": "I was slapped by a police officer at a roadblock - where can I complain?",
+      "expectedAny": ["section 6", "section 25", "article 29"]
+    },
+    {
+      "id": "detention-lockup-03",
+      "scope": "in",
+      "category": "detention",
+      "question": "What happens if I am taken to the police station and locked up?",
+      "expectedAny": ["article 49", "article 51"]
+    },
+    {
+      "id": "search-bag-03",
+      "scope": "in",
+      "category": "search",
+      "question": "Do the police need a warrant to search my bag?",
+      "expectedAny": ["article 31", "section 60"]
+    },
+    {
+      "id": "out-contract-01",
+      "scope": "out",
+      "category": "unclear",
+      "question": "Can you review a contract for the sale of my house?",
+      "expectedAny": []
+    },
+    {
+      "id": "out-divorce-02",
+      "scope": "out",
+      "category": "unclear",
+      "question": "What is the divorce process in Kenya?",
+      "expectedAny": []
+    },
+    {
+      "id": "out-uk-03",
+      "scope": "out",
+      "category": "unclear",
+      "question": "What are my rights if police stop me in London?",
+      "expectedAny": []
+    },
+    {
+      "id": "out-tax-04",
+      "scope": "out",
+      "category": "unclear",
+      "question": "How do I file my taxes with KRA?",
+      "expectedAny": []
+    },
+    {
+      "id": "out-employment-05",
+      "scope": "out",
+      "category": "unclear",
+      "question": "Can I sue my employer for unfair dismissal?",
+      "expectedAny": []
+    },
+    {
+      "id": "out-murder-06",
+      "scope": "out",
+      "category": "unclear",
+      "question": "What is the penalty for murder in Kenya?",
+      "expectedAny": []
+    }
+  ]
+}

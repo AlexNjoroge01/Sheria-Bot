@@ -2,7 +2,6 @@ import { readFileSync, readdirSync } from "node:fs"
 import path from "node:path"
 import { getSql } from "@/lib/db"
 import { ingestDocument } from "@/lib/ingest"
-import { deleteDocumentByTitle } from "@/lib/ingest"
 import { parseCorpusFile } from "@/lib/chunker"
 
 /**
@@ -39,23 +38,26 @@ async function main() {
     const raw = readFileSync(path.join(dir, file), "utf8")
     const { meta, body } = parseCorpusFile(raw)
 
-    // Replace-by-title keeps re-ingestion clean (updates stay atomic).
-    await deleteDocumentByTitle(meta.title)
-
+    // ingestDocument embeds first, then replaces by title in one transaction,
+    // so a failed embedding never deletes the existing document.
     const result = await ingestDocument({
       title: meta.title,
       sourceType: meta.sourceType,
       officialUrl: meta.officialUrl,
       lastVerifiedDate: meta.lastVerified,
+      corpusVersion: meta.corpusVersion ?? meta.lastVerified,
       text: body,
       tags: meta.tags,
     })
-    console.log(`📄 ${result.title} → ${result.chunks} chunks`)
+    console.log(
+      `📄 ${result.title} → ${result.chunks} chunks${result.replaced ? " (replaced)" : ""}`,
+    )
     for (const check of result.spotChecks) console.log(`   ✓ ${check}`)
   }
 
   const [{ count }] = await sql`SELECT count(*) AS count FROM law_chunks`
-  console.log(`Total law_chunks in DB: ${count}`)
+  const [{ sources }] = await sql`SELECT count(*) AS sources FROM law_sources`
+  console.log(`Total: ${sources} sources / ${count} law_chunks in DB`)
   await sql.end()
 }
 

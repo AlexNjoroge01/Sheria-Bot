@@ -45,6 +45,23 @@ export const GENERATION_FAILED_ANSWER: Answer = {
     "The system could not produce a validated, law-grounded answer. Nothing was made up — this is a deliberate refusal, not an error in the law.",
 }
 
+/** Safe refusal when mechanical citation verification removes every claim. */
+export const CITATION_FAILED_ANSWER: Answer = {
+  situation_summary:
+    "I couldn't produce an answer whose citations could be verified against the law I retrieved.",
+  your_rights: [],
+  what_they_can_legally_do: [],
+  what_you_can_do: [
+    "Try rephrasing the question or asking about a specific situation",
+    "For urgent matters, consult a lawyer or the Legal Aid Kenya helpline",
+  ],
+  if_things_go_wrong:
+    "If this involves police misconduct, you can file a complaint with the Independent Policing Oversight Authority (IPOA) — see ipoa.go.ke.",
+  sources: [],
+  confidence_note:
+    "The generated answer cited law that was not in the retrieved excerpts, so it was withheld rather than shown.",
+}
+
 /** Structured refusal when retrieval found nothing above the similarity floor. */
 export function noGroundingAnswer(question: string): Answer {
   return {
@@ -60,5 +77,26 @@ export function noGroundingAnswer(question: string): Answer {
       "If this involves police misconduct, you can file a complaint with the Independent Policing Oversight Authority (IPOA) — see ipoa.go.ke.",
     sources: [],
     confidence_note: `The question "${question.slice(0, 120)}" did not match the indexed law corpus closely enough to answer from the law.`,
+  }
+}
+
+/**
+ * One clarifying question, no generation call. Used when the classifier says
+ * "unclear" or a general-rights question is genuinely ambiguous near the
+ * retrieval floor.
+ */
+export function clarificationAnswer(): Answer {
+  return {
+    situation_summary: "I need one more detail before I can answer from the law.",
+    your_rights: [],
+    what_they_can_legally_do: [],
+    what_you_can_do: [
+      "Which situation is this about — a traffic stop, an arrest, a search, a protest, or being held in custody?",
+    ],
+    if_things_go_wrong:
+      "If this is urgent, consult a lawyer or the Legal Aid Kenya helpline.",
+    sources: [],
+    confidence_note:
+      "The question was too broad or ambiguous to match a specific law provision, so I am asking rather than guessing.",
   }
 }

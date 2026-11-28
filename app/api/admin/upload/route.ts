@@ -27,18 +27,22 @@ export async function POST(request: Request) {
       { status: 400 },
     )
   }
-  const { title, sourceType, officialUrl, documentText } = parsed.data
+  const { title, sourceType, officialUrl, tags, lastVerifiedDate, documentText } = parsed.data
 
   try {
     const result = await ingestDocument({
       title,
       sourceType,
       officialUrl: officialUrl || null,
+      tags,
+      lastVerifiedDate,
+      corpusVersion: new Date().toISOString(),
       text: documentText,
     })
     return Response.json({
       title: result.title,
       chunks: result.chunks,
+      replaced: result.replaced,
       spotChecks: result.spotChecks,
     })
   } catch (error) {

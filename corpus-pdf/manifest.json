@@ -1,0 +1,34 @@
+{
+  "The_Constitution_of_Kenya_2010.pdf": {
+    "title": "Constitution of Kenya, 2010",
+    "source_type": "constitution",
+    "official_url": "https://www.kenyalaw.org/legislation/const2010/index.html",
+    "last_verified": "",
+    "tags": ["general_rights"],
+    "notes": "Draft generated from the Kenya Law PDF. Verify the Bill of Rights articles against the current Constitution before removing last_verified's blank value."
+  },
+  "NPS Act Revised 2014.pdf": {
+    "title": "National Police Service Act, 2011",
+    "source_type": "act",
+    "official_url": "https://new.kenyalaw.org/akn/ke/act/2011/11a/eng@2022-12-31",
+    "last_verified": "",
+    "tags": ["general_rights"],
+    "notes": "Cap. 84, Revised Edition 2014 [2012]. Review arrest, search, use-of-force and discipline provisions."
+  },
+  "Traffic Act CAP 403.pdf": {
+    "title": "Traffic Act (Cap. 403)",
+    "source_type": "act",
+    "official_url": "https://new.kenyalaw.org/akn/ke/act/1953/39/eng@2024-04-26",
+    "last_verified": "",
+    "tags": ["traffic_stop"],
+    "notes": "Revised Edition 2015 [2013]. Review stop, licence, accident and PSV provisions."
+  },
+  "Criminal procedure act.pdf": {
+    "title": "Criminal Procedure Code Act (Cap. 75)",
+    "source_type": "act",
+    "official_url": "",
+    "last_verified": "",
+    "tags": ["general_rights"],
+    "notes": "Confirm the Kenya Law canonical URL and the current revision before ingestion."
+  }
+}

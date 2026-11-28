@@ -26,6 +26,10 @@ export default function AdminUploadPage() {
   const [title, setTitle] = useState("")
   const [sourceType, setSourceType] = useState("act")
   const [officialUrl, setOfficialUrl] = useState("")
+  const [tags, setTags] = useState("")
+  const [lastVerifiedDate, setLastVerifiedDate] = useState(() =>
+    new Date().toISOString().slice(0, 10),
+  )
   const [documentText, setDocumentText] = useState("")
   const [pending, setPending] = useState(false)
   const [sources, setSources] = useState<SourceRow[]>([])
@@ -55,11 +59,23 @@ export default function AdminUploadPage() {
     const res = await fetch("/api/admin/upload", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, sourceType, officialUrl, documentText }),
+      body: JSON.stringify({
+        title,
+        sourceType,
+        officialUrl,
+        tags: tags
+          .split(",")
+          .map((tag) => tag.trim())
+          .filter(Boolean),
+        lastVerifiedDate,
+        documentText,
+      }),
     })
     const data = await res.json().catch(() => ({}))
     if (res.ok) {
-      toast.success(`Added "${data.title}" — ${data.chunks} chunks created`)
+      toast.success(
+        `${data.replaced ? "Replaced" : "Added"} "${data.title}" — ${data.chunks} chunks`,
+      )
       loadSources()
     } else {
       toast.error(data.error ?? "Ingestion failed")
@@ -98,6 +114,15 @@ export default function AdminUploadPage() {
                   ))}
                 </select>
               </label>
+              <label className="grid gap-2">
+                <span className="eyebrow">Last verified</span>
+                <Input
+                  type="date"
+                  value={lastVerifiedDate}
+                  onChange={(e) => setLastVerifiedDate(e.target.value)}
+                  required
+                />
+              </label>
               <label className="grid flex-1 gap-2">
                 <span className="eyebrow">Official URL (optional)</span>
                 <Input
@@ -111,6 +136,17 @@ export default function AdminUploadPage() {
                 <span className="eyebrow">…or pick a .md/.txt file</span>
                 <Input type="file" accept=".md,.txt,.text" onChange={(e) => onFilePicked(e.target.files?.[0])} />
               </label>
+            </div>
+            <div className="grid gap-2">
+              <span className="eyebrow">Document-level topics (optional, comma-separated)</span>
+              <Input
+                value={tags}
+                onChange={(e) => setTags(e.target.value)}
+                placeholder="arrest, search, detention"
+              />
+              <p className="text-xs text-muted-foreground">
+                Each chunk also gets topics inferred from its heading and text.
+              </p>
             </div>
             <div className="grid gap-2">
               <span className="eyebrow">Document text (markdown headings = citations)</span>
@@ -130,7 +166,9 @@ export default function AdminUploadPage() {
                 {pending ? "Ingesting…" : "Ingest document"}
               </Button>
               <p className="mt-2 text-xs text-muted-foreground">
-                Chunks, embeds and inserts atomically. Re-ingesting the same title replaces the old version.
+                Embeds the whole document first, then replaces the source with the same
+                title in one transaction. A failed embedding leaves the old document
+                untouched.
               </p>
             </div>
           </form>

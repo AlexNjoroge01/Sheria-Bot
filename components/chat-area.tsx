@@ -54,6 +54,13 @@ export function ChatArea({ user }: { user: { email: string; role: "user" | "admi
   async function ask(rawQuestion: string) {
     const text = rawQuestion.trim()
     if (!text || busy) return
+    const history = exchanges
+      .filter((exchange) => exchange.ready && exchange.answer.situation_summary)
+      .slice(-3)
+      .map((exchange) => ({
+        question: exchange.question.slice(0, 500),
+        situation_summary: (exchange.answer.situation_summary ?? "").slice(0, 500),
+      }))
     setQuestion("")
     setBusy(true)
     const id = Date.now()
@@ -66,7 +73,7 @@ export function ChatArea({ user }: { user: { email: string; role: "user" | "admi
       const res = await fetch("/api/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: text }),
+        body: JSON.stringify({ question: text, history }),
       })
 
       if (!res.ok) {
@@ -150,6 +157,21 @@ export function ChatArea({ user }: { user: { email: string; role: "user" | "admi
 
   return (
     <div className="mx-auto w-full max-w-3xl px-5 pb-16">
+      {exchanges.length > 0 && (
+        <div className="flex justify-end pt-6">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="rounded-full text-muted-foreground hover:text-foreground"
+            onClick={() => {
+              setExchanges([])
+              setQuestion("")
+            }}
+          >
+            New conversation
+          </Button>
+        </div>
+      )}
       {firstExchange && (
         <div className="pt-14 pb-10 text-center md:pt-20">
           <p className="eyebrow">Sheria — Grounded in Kenyan law</p>

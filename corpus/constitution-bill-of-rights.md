@@ -3,7 +3,8 @@ title: Constitution of Kenya, 2010 (Bill of Rights subset)
 source_type: constitution
 official_url: https://www.kenyalaw.org/legislation/const2010/index.html
 last_verified: 2026-10-23
-tags: general_rights, arrest, search, protest, detention
+corpus_version: 2026-10-23
+tags: general_rights
 -->
 
 # Chapter Four — Bill of Rights (selected provisions)
