@@ -25,13 +25,22 @@ import type { HistoryTurn, QuestionCategory } from "@/lib/validation"
  * Blueprint Section 7 steps 3–10.
  */
 
+/** Coarse stages the browser renders as a live progress trail. */
+export type AskStage = "cache" | "understand" | "search" | "ground" | "write" | "verify"
+
 export type AskEvent =
+  | { type: "stage"; stage: AskStage; status: "start" | "done"; detail?: string }
   | { type: "meta"; category: QuestionCategory; grounded: boolean }
   | { type: "section"; key: keyof Answer; value: unknown }
+  | { type: "ping"; at: number }
   | {
       type: "done"
       event: "ok" | "no_grounding" | "clarification" | "citation_failed" | "error"
       topSimilarity?: number
+      /** Wall-clock time for the pipeline, used for the “answered in” label. */
+      elapsedMs?: number
+      /** True when the answer came from the standalone-question cache. */
+      cached?: boolean
     }
 
 export type RefusalReason =
@@ -89,6 +98,12 @@ export type RunAskOptions = {
   logGeneration?: boolean
   /** Standalone-question answer cache. Defaults to true; eval disables it. */
   useCache?: boolean
+  /**
+   * Receives pipeline events as they happen so an HTTP route can stream live
+   * progress (cache → understand → search → ground → write → verify).
+   * The eval harness leaves this unset.
+   */
+  onEvent?: (event: AskEvent) => void
 }
 
 export type RunAskResult = {
@@ -201,6 +216,12 @@ export async function runAskPipeline(
   let generationAttempted = false
   let citationVerification: CitationVerificationSummary | null = null
 
+  const emit = options.onEvent ?? (() => {})
+  const stageStart = (stage: AskStage, detail?: string) =>
+    emit({ type: "stage", stage, status: "start", detail })
+  const stageDone = (stage: AskStage, detail?: string) =>
+    emit({ type: "stage", stage, status: "done", detail })
+
   const addUsage = (info: UsageInfo) => {
     model = info.model
     provider = info.provider
@@ -238,7 +259,11 @@ export async function runAskPipeline(
       })
     }
     return {
-      events,
+      events: events.map((event) =>
+        event.type === "done"
+          ? { ...event, elapsedMs: timings.totalMs, cached: provider === "cache" }
+          : event,
+      ),
       diagnostics: {
         ...extra,
         retrieved,
@@ -306,6 +331,7 @@ export async function runAskPipeline(
     let corpusVersion: string | null = null
 
     if (cacheEnabled) {
+      stageStart("cache")
       try {
         corpusVersion = await currentCorpusVersion()
         const cached = await getCachedAnswer(question, corpusVersion)
@@ -315,6 +341,7 @@ export async function runAskPipeline(
           model = "cache"
           await logQuestionCategory(category)
           timings.totalMs = Math.round(performance.now() - startedAt)
+          stageDone("cache", "instant answer found")
           return finish(
             buildAnswerEvents(
               cached.answer,
@@ -329,13 +356,16 @@ export async function runAskPipeline(
             },
           )
         }
+        stageDone("cache")
       } catch (error) {
         console.warn("[cache] lookup failed; continuing without cache:", error)
+        stageDone("cache", "cache unavailable")
       }
     }
 
     // 2b. Rewrite a follow-up into a standalone retrieval question. No history
     // means no call. A rewrite failure falls back to the original question.
+    stageStart("understand", history.length > 0 ? "reading the conversation" : undefined)
     const rewriteStart = performance.now()
     const retrievalQuestion = await rewriteQuestion(question, history, { onUsage: addUsage })
     timings.rewriteMs = Math.round(performance.now() - rewriteStart)
@@ -344,22 +374,42 @@ export async function runAskPipeline(
     const classifyStart = performance.now()
     category = await classifyQuestion(retrievalQuestion, { onUsage: addUsage })
     timings.classifyMs = Math.round(performance.now() - classifyStart)
+    stageDone("understand", category.replaceAll("_", " "))
 
     // 3a. Usage log — category only, never question text. Logged after
     // retrieval so an ambiguity-driven clarification is counted as "unclear".
     // (See below.)
 
     // 4-5. Embed the query (same model as ingestion) + hybrid retrieve + rerank.
+    stageStart("search", "Constitution, statutes and cited provisions")
     const retrieveStart = performance.now()
     const retrieval = await retrieveChunks(retrievalQuestion, category, { onUsage: addUsage })
     retrieved = retrieval.candidates
     timings.retrieveMs = Math.round(performance.now() - retrieveStart)
+    stageDone(
+      "search",
+      retrieved.length > 0 ? `${retrieved.length} candidate provisions` : "no candidates",
+    )
 
     // 6. Grounding / ambiguity check — the single most important safety gate.
     // The retrieval layer has already applied the best-of (vector, rerank)
     // floor and the diversity cap; `chunks` is the final grounded set.
+    stageStart("ground")
     groundedRetrieved = retrieval.chunks
     const ambiguous = isAmbiguous(category, groundedRetrieved)
+    stageDone(
+      "ground",
+      ambiguous
+        ? "needs clarification"
+        : groundedRetrieved.length > 0
+          ? `${groundedRetrieved.length} provisions cleared the floor`
+          : "nothing cleared the floor",
+    )
+    emit({
+      type: "meta",
+      category: ambiguous ? "unclear" : category,
+      grounded: groundedRetrieved.length > 0 && !ambiguous,
+    })
     await logQuestionCategory(ambiguous ? "unclear" : category)
 
     if (ambiguous) {
@@ -410,6 +460,7 @@ export async function runAskPipeline(
         : ""
 
     // 8. Generate with the cross-provider chain + structured output.
+    stageStart("write", "drafting from the matched provisions")
     const generateStart = performance.now()
     generationAttempted = true
     const generated = await generateAnswerJson({
@@ -455,6 +506,7 @@ export async function runAskPipeline(
         const retryCheck = answerSchema.safeParse(retryGenerated.data)
         if (!retryCheck.success) {
           timings.generateMs = Math.round(performance.now() - generateStart)
+          stageDone("write", "could not produce a valid answer")
           await logGeneration("failed")
           return finish(
             buildAnswerEvents(
@@ -473,6 +525,7 @@ export async function runAskPipeline(
         answer = retryCheck.data
       } catch {
         timings.generateMs = Math.round(performance.now() - generateStart)
+        stageDone("write", "provider unavailable")
         await logGeneration("failed")
         return finish(
           buildAnswerEvents(
@@ -491,8 +544,10 @@ export async function runAskPipeline(
     } else {
       answer = firstCheck.data
     }
+    stageDone("write")
     // 9b. Mechanical citation verification. Unsupported claims/sources are
     // dropped; a single repair retry is allowed before the final decision.
+    stageStart("verify")
     let verification: CitationVerification = verifyAnswer(answer, groundedRetrieved)
     let repaired = false
     const unsupportedCount =
@@ -561,6 +616,12 @@ export async function runAskPipeline(
     }
 
     timings.generateMs = Math.round(performance.now() - generateStart)
+    stageDone(
+      "verify",
+      verification.citationValidity === null
+        ? "no citations to check"
+        : `${verification.validCitations}/${verification.totalCitations} citations matched`,
+    )
     citationVerification = {
       validity: verification.citationValidity,
       totalCitations: verification.totalCitations,
@@ -615,6 +676,7 @@ export async function runAskPipeline(
     )
   } catch (error) {
     console.error("[ask] pipeline error:", error)
+    stageDone("write", "pipeline error")
     if (generationAttempted) {
       timings.generateMs = Math.max(
         0,

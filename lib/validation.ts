@@ -20,10 +20,15 @@ export const askSchema = z.object({
     .min(3, "Ask a question so we can look up the law")
     .max(1000, "Please keep your question under 1000 characters"),
   /**
-   * Stateless conversation memory: the client may send up to three prior
-   * {question, situation_summary} pairs. Never full answers, never persisted
-   * server-side. The server uses this only for query rewriting and prompt
-   * context.
+   * Saved conversation id. When present, the server loads up to
+   * MEMORY_MAX_TURNS prior question/summary pairs from the account and uses
+   * them as memory (the client `history` array is then ignored).
+   */
+  conversationId: z.uuid("Invalid conversation id").optional(),
+  /**
+   * Legacy/client fallback memory for the first turn, before a conversation is
+   * saved: up to three prior {question, situation_summary} pairs. Never full
+   * answers, never persisted server-side by this field.
    */
   history: z
     .array(

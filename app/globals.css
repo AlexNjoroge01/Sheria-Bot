@@ -160,3 +160,22 @@
 .eyebrow {
   @apply text-[11px] font-medium uppercase tracking-[0.18em] text-muted-foreground;
 }
+
+/* Warm, slim scrollbars that match the cream palette (chat transcript). */
+@layer base {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #d9cfc2 transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: #d9cfc2;
+    border-radius: 999px;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
