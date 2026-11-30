@@ -83,10 +83,10 @@ export function ChatSidebar({
       <nav className="mt-2 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pb-4">
         {conversations.length === 0 ? (
           <p className="px-3 py-2 text-xs leading-relaxed text-muted-foreground">
-            Your conversations will appear here. They are saved in this browser only.
+            Your conversations will appear here. They are saved to your account.
           </p>
         ) : (
-          <ul className="grid gap-0.5">
+          <ul className="grid w-full min-w-0 gap-0.5">
             {conversations.map((conversation) => {
               const active = conversation.id === activeId
               const turnCount = Math.max(
@@ -94,12 +94,12 @@ export function ChatSidebar({
                 conversation.exchanges.length,
               )
               return (
-                <li key={conversation.id} className="group relative">
+                <li key={conversation.id} className="group relative min-w-0">
                   <button
                     type="button"
                     onClick={() => onSelect(conversation.id)}
                     className={cn(
-                      "flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition-colors",
+                      "flex w-full min-w-0 items-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition-colors",
                       active
                         ? "bg-card shadow-[0_4px_18px_rgb(27_26_23/5%)]"
                         : "hover:bg-card/60",
@@ -111,11 +111,11 @@ export function ChatSidebar({
                         active ? "text-accent" : "text-muted-foreground/70",
                       )}
                     />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[13px] leading-snug text-foreground">
+                    <span className="min-w-0 flex-1 overflow-hidden pr-6">
+                      <span className="line-clamp-2 text-[13px] leading-snug break-words text-foreground">
                         {conversation.title}
                       </span>
-                      <span className="mt-0.5 block text-[10px] text-muted-foreground">
+                      <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">
                         {relativeTime(conversation.updatedAt)}
                         {turnCount > 1 ? ` · ${turnCount} turns` : ""}
                       </span>
@@ -162,7 +162,7 @@ export function ChatSidebar({
         )}
       </nav>
 
-      <div className="border-t border-border/70 px-4 py-4">
+      <div className="min-w-0 overflow-hidden border-t border-border/70 px-4 py-4">
         {role === "admin" && (
           <Link
             href="/admin/dashboard"

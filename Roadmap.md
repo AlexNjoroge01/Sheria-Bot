@@ -337,7 +337,7 @@ Browser chat
 
 **Built — layout**
 - Removed the `max-w-3xl` transcript/composer/empty-state constraint. The transcript, answer cards, follow-up chips and composer now span the full main column (`px-5 md:px-10`); the empty-state scenario grid becomes 2 columns at `sm` and 3 at `xl`.
-- Fixed the sidebar's horizontal scrollbar with `min-w-0` + `overflow-x-hidden` on the sidebar/nav and `overflow-hidden` on the shell.
+- Fixed the sidebar's horizontal scrollbar and title clipping with `min-w-0` + `overflow-x-hidden` on the sidebar/nav/grid rows and a two-line `line-clamp-2` title, so long questions no longer stretch the card past the sidebar edge.
 - The composer remains a fixed bottom bar inside the full-height (`100dvh`) layout.
 
 **Built — saved memory**
