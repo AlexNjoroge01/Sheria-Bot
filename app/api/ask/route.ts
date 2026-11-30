@@ -2,6 +2,7 @@ import { askSchema } from "@/lib/validation"
 import { requireUserApi } from "@/lib/auth"
 import { runAskPipeline, type AskEvent } from "@/lib/ask-pipeline"
 import { checkAskRateLimit, clientIpFrom } from "@/lib/rate-limiter"
+import { conversationExists, getConversationHistory } from "@/lib/conversations"
 
 export const runtime = "nodejs"
 export const maxDuration = 60
@@ -31,7 +32,7 @@ export async function POST(request: Request) {
     )
   }
   const question = parsed.data.question
-  const history = parsed.data.history ?? []
+  let history = parsed.data.history ?? []
 
   // 3. Rate limit (per-user, per-IP, and shared provider budgets).
   const ip = clientIpFrom(request.headers)
@@ -46,13 +47,71 @@ export async function POST(request: Request) {
     )
   }
 
+  // Account-saved memory: when the client supplies a conversation id, the
+  // server-loaded turns are authoritative (up to MEMORY_MAX_TURNS).
+  if (parsed.data.conversationId) {
+    try {
+      const owned = await conversationExists(auth.user.id, parsed.data.conversationId)
+      if (!owned) {
+        return Response.json({ error: "Conversation not found" }, { status: 404 })
+      }
+      const savedHistory = await getConversationHistory(
+        auth.user.id,
+        parsed.data.conversationId,
+      )
+      // Server memory is authoritative; the client's 3-turn fallback covers a
+      // first turn whose sync has not landed yet.
+      history = savedHistory.length > 0 ? savedHistory : (parsed.data.history ?? [])
+    } catch (error) {
+      console.error("[ask] saved conversation lookup failed:", error)
+      history = parsed.data.history ?? []
+    }
+  }
+
   // 4–10. Classification, retrieval, grounding, generation, validation.
-  const { events } = await runAskPipeline(question, { userId: auth.user.id, history })
+  // The stream is opened first so stage events reach the browser while the
+  // pipeline is still working, instead of after the whole answer is ready.
+  let closed = false
+  let heartbeat: ReturnType<typeof setInterval> | undefined
 
   const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      for (const event of events) controller.enqueue(ndjson(event))
-      controller.close()
+    async start(controller) {
+      const send = (event: AskEvent) => {
+        if (closed) return
+        try {
+          controller.enqueue(ndjson(event))
+        } catch {
+          closed = true
+        }
+      }
+
+      // Keeps intermediaries (and the UI's elapsed timer) alive during slow
+      // generation. The payload carries no question or answer text.
+      heartbeat = setInterval(() => send({ type: "ping", at: Date.now() }), 8000)
+      send({ type: "ping", at: Date.now() })
+
+      try {
+        const { events } = await runAskPipeline(question, {
+          userId: auth.user.id,
+          history,
+          onEvent: send,
+        })
+        for (const event of events) send(event)
+      } catch (error) {
+        console.error("[ask] route stream error:", error)
+        send({ type: "done", event: "error" })
+      } finally {
+        if (heartbeat) clearInterval(heartbeat)
+        try {
+          controller.close()
+        } catch {
+          // Client already disconnected.
+        }
+      }
+    },
+    cancel() {
+      closed = true
+      if (heartbeat) clearInterval(heartbeat)
     },
   })
 
@@ -61,6 +120,7 @@ export async function POST(request: Request) {
       "Content-Type": "application/x-ndjson; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
     },
   })
 }

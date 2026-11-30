@@ -1,6 +1,6 @@
 # Sheria Bot — Roadmap, Phase Documentation & Next Steps
 
-**Status:** Phases 0–8 implemented (2026-11-28). No test run started yet.
+**Status:** Phases 0–9.1 implemented (2026-11-30). Automated tests/typecheck/lint pass; the manual UI testing run has not been started.
 **Purpose of this file:** explain what was built in every phase, how the pieces fit together, where the code lives, and what to do next.
 
 **Documentation map**
@@ -45,6 +45,7 @@ Browser chat
   → Zod validation (one repair retry)
   → mechanical citation verification (drop/repair; withhold if nothing survives)
   → generation_logs (provider/model/tokens/latency only)
+  → NDJSON stage events (cache → understand → search → ground → write → verify)
   → NDJSON sections to client
 ```
 
@@ -53,9 +54,11 @@ Browser chat
 | Layer | Files | What it does |
 |---|---|---|
 | Auth | `lib/auth.ts`, `app/api/auth/*`, `proxy.ts` | bcrypt credentials, DB sessions, httpOnly cookie, 401/403 guards |
-| Ask route | `app/api/ask/route.ts` | auth → Zod → Postgres limits → pipeline → NDJSON |
-| Pipeline | `lib/ask-pipeline.ts` | cache → rewrite → classify → retrieve → ground/clarify → generate → verify → log |
+| Ask route | `app/api/ask/route.ts` | auth → Zod → Postgres limits → pipeline → live NDJSON (stage events + pings + sections) |
+| Pipeline | `lib/ask-pipeline.ts` | cache → rewrite → classify → retrieve → ground/clarify → generate → verify → log; emits `stage` events for the client |
+| Chat UI | `components/chat-area.tsx`, `chat-sidebar.tsx`, `chat-message.tsx`, `thinking-trace.tsx`, `chat-types.ts` | full-height workspace, live stage trail, local history sidebar, copy/export/retry/stop, follow-ups |
 | Memory | `lib/rewrite.ts` | turns a follow-up into a standalone retrieval question |
+| Saved conversations | `lib/conversations.ts`, `app/api/conversations/*`, `conversations` tables | account-scoped history, 10-turn memory, idempotent sync, cascade delete |
 | Classification | `lib/classify.ts` | keyword lexicon + cheap model fallback + `unclear` |
 | Retrieval | `lib/retrieval.ts` | hybrid vector + FTS + citation shortcut, RRF, floor, diversity |
 | Reranker | `lib/rerank.ts` | Jina/Cohere/LLM/none; RRF fallback |
@@ -80,6 +83,8 @@ Browser chat
 | `law_chunks` | text, `vector(768)`, tags, `content_hash`, generated `search_vector` | public law only |
 | `question_logs` | user, category, timestamp | **category only** |
 | `generation_logs` | provider, model, status, tokens, latency | **no text** |
+| `conversations` | user, title, created/updated | account-saved chat titles; user can delete |
+| `conversation_turns` | conversation, client turn id, question, answer JSONB, category, outcome | account-saved chat text; cascade-deleted with the conversation |
 | `rate_limits` | key, window, count | counters only |
 | `answer_cache` | question-hash key, answer JSON, category, corpus version, expiry | standalone answers only |
 | `schema_migrations` | applied migration names | — |
@@ -246,6 +251,7 @@ Browser chat
 - Client builds history from the last up to 3 completed exchanges, truncates to 500 chars, sends it.
 - “New conversation” clears the client state; logout/unmount clears it too.
 - Nothing is persisted server-side; `question_logs` remains category-only.
+- **Phase 9.1 supersedes:** signed-in chats are now saved in `conversations` / `conversation_turns`, the server memory limit is `MEMORY_MAX_TURNS=10`, and the rewrite uses the cross-provider chain. The 3-turn client array remains as the unsynced fallback.
 
 ---
 
@@ -287,6 +293,79 @@ Browser chat
 
 ---
 
+### Phase 9 — Conversational chat UI + live progress
+
+**Goal:** make the wait legible and give the chat the affordances people expect from ChatGPT/Claude, without weakening the legal-safety rules.
+
+**The problem found**
+- The route awaited the whole pipeline (`const { events } = await runAskPipeline(...)`) and only then opened the stream. The browser showed one static skeleton for the entire retrieval + generation wait (typically 3–10s, longer on provider fallback, and one observed request took ~13s in dev), so a slow provider looked like a hung page.
+- The chat was a single card per exchange: no stop, no retry, no copy/export, no conversation history, no keyboard behaviour beyond a one-line input.
+
+**Built**
+- **Backend live progress**
+  - `AskEvent` gained `{ type: "stage", stage, status, detail? }` for `cache → understand → search → ground → write → verify`, plus `{ type: "ping", at }`.
+  - `runAskPipeline` accepts an optional `onEvent` callback and emits stage start/done at the real boundaries (cache lookup, rewrite+classify, embed+retrieve, grounding decision, generation, citation verification). The eval harness leaves it unset, so its behaviour is unchanged.
+  - `/api/ask` now creates the `ReadableStream` **before** running the pipeline, passes `onEvent`, forwards the returned `meta`/`section`/`done` events, and sends an 8-second heartbeat. Aborted clients are handled without enqueueing after cancel.
+  - `done` now carries `elapsedMs` and `cached`, so the UI can be honest about how long the answer took and whether it came from the answer cache.
+- **Chat workspace**
+  - Full-height, two-column layout: local conversation sidebar on desktop, slide-in drawer on mobile, transcript in the middle, sticky composer.
+  - ChatGPT-style user bubbles and assistant cards with a Sheria avatar, category pill, grounded/refusal/clarification badge and timestamp.
+  - **Live stage trail** while waiting: spinner on the current stage, check marks on finished stages, per-stage detail (e.g. “12 candidate provisions”, “4 provisions cleared the floor”, “14/14 citations matched”), elapsed timer, and an explanation that Sheria refuses rather than guesses. A collapsible “How this answer was built” trace remains under the finished answer with per-stage durations.
+  - **Stop** with `AbortController`; stopped/error states render inline cards with **Try again** (the exchange is replaced in place, preserving conversation order). The composer stays writable while an answer streams so the next question can be drafted.
+  - **Copy answer**, **copy an individual citation** (click the badge), **ask again**, and **contextual follow-up chips** per category.
+  - **Local conversation history**: titles from the first question, relative timestamps, delete with undo, clear-all confirmation, and a privacy note. Stored in `localStorage` only (`sheria_conversations_v1:<userId>` / `sheria_active_chat_v1:<userId>`), namespaced per account so a shared browser does not show one user's chats to another; streaming exchanges are excluded from persistence; corrupt/blocked storage is non-fatal. *(Superseded by Phase 9.1: the server is now authoritative.)*
+  - **Export transcript** as a Markdown file.
+  - **Auto-scroll while pinned** to the bottom, plus a floating “Latest” button when the reader has scrolled up.
+  - **Composer**: auto-growing textarea (max 192px), Enter sends, Shift+Enter adds a line, `/` focuses, 1,000-char cap with a counter after 800, 3-character minimum, disabled Ask while invalid, Stop while streaming.
+  - Empty state: six scenario cards (including “Something else”), plus three trust facts (cites the exact provision, refuses when the law does not match, chats stay in the browser).
+  - Accessibility: `aria-live` status for the live trail, labelled composer/menu buttons, `prefers-reduced-motion` disables the section animations, focus returns to the composer after an answer.
+  - Inline disclaimer above the composer (still dismissible, remembered in `localStorage`), mobile-compact user menu with Admin/Log out icons, warm slim scrollbars.
+- **Verification**
+  - Live pipeline probe: stage events arrived progressively; answer sections + `done` followed. One real request through the HTTP route showed `cache → understand → search → ground → write → verify`, then 7 sections and `done ok` with `elapsedMs`.
+  - `/chat`, `/admin/dashboard` and `/admin/upload` returned 200 for the seeded admin.
+  - `pnpm typecheck`, `pnpm lint`, `pnpm test` (78 tests) all pass.
+
+**Not changed (deliberately)**
+- Generation remains non-streaming: Groq strict structured output cannot be combined with token streaming. The UI streams the *pipeline* live and then reveals validated sections; it does not fake model tokens. This preserves the grounding + citation checks before anything is shown.
+- *(History was client-only in this phase; Phase 9.1 adds account-saved conversations.)*
+
+---
+
+### Phase 9.1 — Full-width chat + account-saved conversation memory
+
+**Goal:** use the whole workspace for answers, and make saved chats durable and available to later turns instead of a browser-only convenience.
+
+**Built — layout**
+- Removed the `max-w-3xl` transcript/composer/empty-state constraint. The transcript, answer cards, follow-up chips and composer now span the full main column (`px-5 md:px-10`); the empty-state scenario grid becomes 2 columns at `sm` and 3 at `xl`.
+- Fixed the sidebar's horizontal scrollbar and title clipping with `min-w-0` + `overflow-x-hidden` on the sidebar/nav/grid rows and a two-line `line-clamp-2` title, so long questions no longer stretch the card past the sidebar edge.
+- The composer remains a fixed bottom bar inside the full-height (`100dvh`) layout.
+
+**Built — saved memory**
+- `db/migrations/006_conversations.sql`: `conversations` (id, user_id, title, timestamps) and `conversation_turns` (conversation_id, `client_turn_id`, question, `answer` JSONB, category, outcome, cached, elapsed_ms, created_at). Unique `(conversation_id, client_turn_id)` makes sync idempotent; deleting a conversation cascades its turns.
+- `lib/conversations.ts`: user-scoped list/create/detail/append/delete/delete-all, `titleFromQuestion`, and `getConversationHistory` (last `MEMORY_MAX_TURNS` successful turns, oldest first).
+- `app/api/conversations/route.ts`: GET list, POST create, DELETE all.
+- `app/api/conversations/[id]/route.ts`: GET detail, DELETE one (404/400 guards).
+- `app/api/conversations/[id]/turns/route.ts`: Zod-validated append with `answerSchema.partial()`, idempotent write.
+- `/api/ask` accepts `conversationId`; after the rate limit it verifies ownership and replaces the client `history` with up to `MEMORY_MAX_TURNS` server turns. The client `history` array remains the fallback for the first turn before sync.
+- The client sends `conversationId` once the local chat has a server id; otherwise it sends the local 3-turn history. After each completed answer it creates the server conversation if needed and appends every unsynced completed turn (backfill), using the exchange id as `clientTurnId`.
+- On mount the client fetches `/api/conversations`, merges server titles with the local mirror, and lazily fetches full turns when a server-only conversation is opened. A new browser/device therefore restores the account's chats.
+- The header subtitle reports “N saved turns in memory”; the sidebar footer states chats are saved to the account.
+- Delete is a two-step confirm in the sidebar; it deletes the server copy and the local mirror. Clear-all does the same for every conversation.
+- Privacy copy/README updated. `question_logs`/`generation_logs` remain text-free; the new tables are the only place saved chat text lives, and users can delete it.
+
+**Verification**
+- Migration 006 applied (`006_conversations.sql`).
+- Conversation CRUD via HTTP: create 201, append 200, list shows `turnCount: 1`, detail returns the parsed answer object, delete 200.
+- JSONB round-trip checked (`jsonb_typeof(answer) = 'object'`); `getConversationHistory` returns the question + summary.
+- `/api/ask` with a real `conversationId` returned 200 and streamed a normal answer; cache is correctly bypassed when server history exists. “What about at night?” against a saved traffic-stop conversation was rewritten via Gemini and returned a grounded `traffic_stop` answer, proving the memory path end to end.
+- `pnpm typecheck`, `pnpm lint`, `pnpm test` (78) all pass.
+
+**Known limitation**
+- Server memory stores the **summaries**, not full previous answers; that is deliberate (prompt size + safety). The UI still shows the full saved answers.
+- The follow-up rewrite was moved to the cross-provider chain (Groq → Gemini → OpenRouter) in this phase. Verified with the expired Groq key: “What about at night?”, sent with a saved traffic-stop conversation id, was rewritten and answered as a grounded `traffic_stop` result. The classifier itself still uses Groq only.
+
+---
+
 ## 3. Eval history
 
 | Milestone | Pass | In-scope | Hit@K | Refusal | Out-of-scope | Citation | Latency | Tokens |
@@ -307,7 +386,7 @@ The only failing question is “What are my rights during a traffic stop?” (to
 
 ```bash
 pnpm install
-pnpm db:migrate          # schema + migrations 001–005
+pnpm db:migrate          # schema + migrations 001–006
 pnpm db:seed             # admin from ADMIN_SEED_EMAIL/PASSWORD
 pnpm pdf:convert         # optional: PDFs → corpus/drafts/ (review first)
 pnpm ingest              # top-level corpus/*.md → law_sources/law_chunks
@@ -341,9 +420,14 @@ pnpm build
 5. **UI smoke test**
    - signup → login → logout
    - each quick-scenario question
+   - live stage trail appears immediately, timer advances, stages get check marks, answer replaces the trail
    - follow-up (“what about at night?”) → confirm rewrite/history
    - “New conversation” → history resets
-   - repeat a standalone question → cache hit
+   - repeat a standalone question → cache hit (“Saved answer” + short elapsed)
+   - stop mid-answer → stopped card → Try again
+   - copy answer, copy a citation, export transcript, delete with undo, clear all
+   - refresh → sidebar/active conversation restored; mobile drawer opens/closes
+   - Enter sends, Shift+Enter newlines, `/` focuses, auto-scroll pauses when reading and “Latest” returns
 6. **Admin**
    - upload a reviewed `.md` with `last_verified`
    - re-upload the same title → “Replaced”, no duplicates
@@ -354,7 +438,7 @@ pnpm build
    - exceed the per-user minute limit → 429 + `Retry-After`
    - confirm shared provider counters increment
 8. **Deploy**
-   - run migrations 001–005
+   - run migrations 001–006
    - set all `.env.example` values
    - confirm `maxDuration` fits the plan
    - rotate admin password via env + `pnpm db:seed`
@@ -397,10 +481,12 @@ The verified Next.js 16.4.6 upgrade is committed in the `security/next-16.4.6` w
 - 0.625 floor refuses one borderline in-scope traffic question; reranker key is missing.
 - Reranker inactive until Jina/Cohere is configured; `MIN_RERANK_SCORE=0.30` provisional.
 - Citation verification is provision-level, not sub-clause-exact; lexical support is a warning.
-- Groq key expired; classifier/rewrite/Groq generation unmeasured until replaced.
+- Groq key expired; classifier and Groq generation unmeasured until replaced. The follow-up rewrite was moved to the cross-provider chain and verified via Gemini during Phase 9.1.
 - Cache is standalone-only, 24h TTL; corpus edits must bump `corpus_version`.
 - Rate limits fail open on a Postgres outage; Groq token budget is a pre-flight estimate.
-- Memory is client-only and resets on refresh/new chat/logout.
+- Chat transcripts are saved to the signed-in account (`conversations` / `conversation_turns`) and mirrored in this browser's `localStorage`; deleting a chat or clearing all removes both. Server memory uses the last `MEMORY_MAX_TURNS` successful summaries, not full answers. Clearing site data alone does not delete the account copy.
+- Generation is not token-streamed: structured/validated output must finish before any section is shown. The UI streams pipeline stages live and then reveals sections; it does not fake model tokens.
+- The live stage trail is intentionally coarse (six stages). Per-provider retry/fallback detail stays in the server log, not the UI.
 - Next.js 16.4.6 upgrade is in a worktree, unmerged.
 
 ---
@@ -409,12 +495,14 @@ The verified Next.js 16.4.6 upgrade is committed in the `security/next-16.4.6` w
 
 | Area | Status |
 |---|---|
-| Auth + chat + admin | ✅ complete |
+| Auth + chat + admin | ✅ complete; Phase 9 added the chat workspace and live progress |
+| Chat UX (stage trail, sidebar, stop/retry, copy/export, follow-ups) | ✅ Phase 9; full-width Phase 9.1 |
 | Indexing (seed subset) | ✅ complete; full corpus drafts pending review |
 | Hybrid retrieval + reranker | ✅ code complete; reranker key pending |
 | Cross-provider generation | ✅ code complete; Gemini path exercised, Groq key pending |
 | Citation verification | ✅ complete; 100% on seed eval |
-| Stateless memory | ✅ complete |
+| Stateless memory | ✅ Phase 6 client fallback |
+| Account-saved conversations + 10-turn memory | ✅ Phase 9.1; migration applied, CRUD + live ask verified |
 | Postgres limits + cache | ✅ complete; probes pass |
 | Deploy readiness | ✅ documented; final eval recorded |
 | Tests | ✅ 78 passing |

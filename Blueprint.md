@@ -103,7 +103,7 @@ The design below is the target. This is what currently exists in the repo:
 | Chat UI | Quick scenarios, NDJSON section streaming, citation badges, disclaimer, “New conversation” | Answer is generated non-streaming, then emitted section-by-section |
 | `/api/ask` | Auth → Zod → Postgres limits → cache/rewrite → classify → embed → retrieve → ground/clarify → generate → Zod → verify citations → stream | Extracted to `lib/ask-pipeline.ts` for the eval harness |
 | Classification | Keyword lexicon (English + basic Sheng/Swahili) first; `gpt-oss-20b` structured fallback now includes `unclear`; provider outage → `general_rights` | Phase 4 |
-| Conversation memory | Client sends ≤3 `{question, situation_summary}` turns; cheap rewrite for retrieval; no server persistence; “New conversation” reset | Phase 6 |
+| Conversation memory | Phase 6 sends ≤3 `{question, situation_summary}` turns with a cheap rewrite; **Phase 9.1** adds account-saved `conversations` / `conversation_turns`, 10-turn server memory, lazy restore and cascade delete | Phase 6 + 9.1 |
 | Retrieval | Hybrid: vector top-15 + full-text top-15 + explicit-citation shortcut → RRF k=60 → rerank 12 → best-of floor (0.625 vector / 0.30 rerank) → diversity → final 4 | Phase 3 |
 | Reranker | Provider-agnostic `lib/rerank.ts`: Jina (default), Cohere, LLM, none; errors/missing keys fall back to RRF | Inactive in the recorded baseline without a key |
 | Clarification | `unclear` category or ambiguous `general_rights` near the floor → one clarifying question, zero generation calls | Phase 4 |
@@ -370,7 +370,7 @@ Now that auth exists, protection is layered:
 - **Signup page** — plain email + password fields, error states via sonner; **Login page** — email + password.
 - **Landing/hero** (post-login) — explains the tool, the disclaimer, and quick-scenario buttons (traffic stop / arrest / search / protest / detention).
 - **Chat area** — question input, streamed answer rendered in the structured sections from Section 9.
-- **New conversation** — clears the client-side history and returns to the hero; memory is never persisted server-side.
+- **New conversation** — clears the client-side history and returns to the hero. *(Phase 9.1 supersedes the original “never persisted” rule: signed-in chats are saved to the account so they can be restored and referenced later; deleting a conversation removes it.)*
 - **History** — the client sends at most 3 prior `{question, situation_summary}` pairs; no full answers.
 - **Skeleton** components while retrieval + generation are in progress — one skeleton per answer section.
 - **Badge** components for each citation in `sources`.

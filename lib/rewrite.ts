@@ -1,13 +1,16 @@
-import { classifierModel, groqChatJson, type ChatMessage, type UsageInfo } from "@/lib/groq"
+import type { ChatMessage, UsageInfo } from "@/lib/groq"
+import { generateAnswerJson } from "@/lib/generate"
 import type { HistoryTurn } from "@/lib/validation"
 
 /**
- * Stateless follow-up rewriting (Blueprint Phase 6).
+ * Follow-up rewriting (Blueprint Phase 6, extended by Phase 9.1).
  *
- * The client may send up to three prior {question, situation_summary} pairs.
- * A cheap classifier-model call turns the follow-up into a standalone question
- * for retrieval/classification; the final answer prompt still receives the
- * short history. Nothing is persisted server-side.
+ * The server may supply up to MEMORY_MAX_TURNS prior {question,
+ * situation_summary} pairs from a saved conversation (the client fallback is
+ * 3 turns). A short cross-provider structured call (Groq → Gemini →
+ * OpenRouter) turns the follow-up into a standalone question for
+ * retrieval/classification; the final answer prompt still receives the short
+ * history.
  */
 
 const REWRITE_MAX_TOKENS = Number(process.env.REWRITE_MAX_TOKENS ?? 200)
@@ -55,15 +58,15 @@ export async function rewriteQuestion(
   if (history.length === 0) return question
 
   try {
-    const result = await groqChatJson({
+    const response = await generateAnswerJson({
       messages: buildRewriteMessages(question, history),
       jsonSchema: REWRITE_SCHEMA,
       schemaName: "rewrite_question",
       maxTokens: REWRITE_MAX_TOKENS,
-      chainOverride: [classifierModel()],
       onUsage: options?.onUsage,
     })
 
+    const result = response.data
     const standalone =
       typeof result.standalone_question === "string" ? result.standalone_question.trim() : ""
     if (standalone.length < 3) return question

@@ -16,26 +16,25 @@ export function DisclaimerBanner() {
   if (dismissed) return null
 
   return (
-    <div className="sticky bottom-0 z-0">
-      <div className="mx-auto mb-4 flex max-w-3xl items-start gap-3 rounded-2xl border border-border bg-card px-5 py-3.5 text-[13px] leading-relaxed text-muted-foreground shadow-[0_8px_30px_rgb(27_26_23/6%)]">
-        <p className="flex-1">
-          <span className="font-medium text-foreground">Legal information, not legal advice.</span>{" "}
-          For a real legal problem consult a lawyer, or contact legal aid via
-          Kituo Cha Sheria or the Law Society of Kenya. Note: your question is
-          processed by our systems and its models; avoid sharing more personal
-          detail than you need.
-        </p>
-        <button
-          onClick={() => {
-            window.localStorage.setItem(KEY, "1")
-            setDismissed(true)
-          }}
-          className="rounded-full p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-          aria-label="Dismiss disclaimer"
-        >
-          <RiCloseLine className="size-4" />
-        </button>
-      </div>
+    <div className="mb-2 flex items-start gap-2 rounded-2xl border border-border/70 bg-card/80 px-3.5 py-2 text-[11px] leading-relaxed text-muted-foreground">
+      <p className="flex-1">
+        <span className="font-medium text-foreground">Legal information, not legal advice.</span>{" "}
+        Chats are saved to your account so you can return to them — delete any
+        conversation from the sidebar. Your question is processed by our models and
+        providers, so avoid sharing more personal detail than you need. For a real
+        legal problem consult a lawyer or legal aid (Kituo Cha Sheria, LSK).
+      </p>
+      <button
+        type="button"
+        onClick={() => {
+          window.localStorage.setItem(KEY, "1")
+          setDismissed(true)
+        }}
+        className="rounded-full p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+        aria-label="Dismiss disclaimer"
+      >
+        <RiCloseLine className="size-3.5" />
+      </button>
     </div>
   )
 }

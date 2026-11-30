@@ -11,7 +11,7 @@ See `Blueprint.md` (spec / build order), `Roadmap.md` (phase-by-phase explanatio
 ```mermaid
 flowchart TB
   subgraph Browser["Browser"]
-    UI["Chat UI<br/>quick scenarios · NDJSON renderer"]
+    UI["Chat UI<br/>live stage trail · local history · citations"]
     AdminUI["Admin UI<br/>upload · corpus list · dashboard"]
   end
 
@@ -49,9 +49,11 @@ flowchart TB
 |---|---|---|
 | Auth gate (edge) | `proxy.ts` | Optimistic cookie-presence redirect only; handlers re-verify |
 | Auth (server) | `lib/auth.ts`, `app/api/auth/*` | bcrypt credentials, DB sessions, 401/403 guards |
-| Ask route | `app/api/ask/route.ts` | Session → Zod → Postgres rate limits → pipeline → NDJSON |
-| Ask pipeline | `lib/ask-pipeline.ts` | Cache/rewrite → classify → retrieve → ground/clarify → generate → verify → log |
+| Ask route | `app/api/ask/route.ts` | Session → Zod → Postgres limits → saved-conversation memory → pipeline → NDJSON |
+| Ask pipeline | `lib/ask-pipeline.ts` | Cache/rewrite → classify → retrieve → ground/clarify → generate → verify → log; emits live stage events |
+| Chat UI | `components/chat-area.tsx`, `chat-sidebar.tsx`, `chat-message.tsx`, `thinking-trace.tsx`, `chat-types.ts` | Full-height workspace: live stage trail, local conversation sidebar, copy/export/retry/stop, follow-ups, auto-scroll |
 | Memory rewrite | `lib/rewrite.ts` | Up to 3 prior {question, summary} turns → standalone retrieval question |
+| Saved conversations | `lib/conversations.ts`, `app/api/conversations/*` | Account-scoped chat history, `MEMORY_MAX_TURNS` context, cascade delete |
 | Answer cache | `lib/answer-cache.ts` | Standalone verified answers keyed by question + corpus version |
 | Classifier | `lib/classify.ts` | Keyword-first category, cheap Groq fallback |
 | Retrieval | `lib/retrieval.ts` | Hybrid vector + full-text + citation shortcut, RRF, best-of floor, diversity |
@@ -79,6 +81,8 @@ erDiagram
   users ||--o{ sessions : "has"
   users ||--o{ question_logs : "generates"
   users ||--o{ generation_logs : "triggers"
+  users ||--o{ conversations : "saves"
+  conversations ||--o{ conversation_turns : "contains"
   law_sources ||--o{ law_chunks : "contains"
 
   users {
@@ -140,9 +144,26 @@ erDiagram
     text corpus_version
     timestamptz expires_at
   }
+  conversations {
+    uuid id PK
+    uuid user_id FK
+    text title
+    timestamptz created_at
+    timestamptz updated_at
+  }
+  conversation_turns {
+    uuid id PK
+    uuid conversation_id FK
+    text client_turn_id
+    text question
+    jsonb answer
+    text category
+    text outcome
+    timestamptz created_at
+  }
 ```
 
-`question_logs` stores **category only** — never question text or answers. `generation_logs` stores provider/model/token counts — also never question or answer text. `answer_cache` stores answers only for standalone questions and is keyed by normalized question + corpus version.
+`conversations` / `conversation_turns` store the signed-in user's saved chats so they can be reopened and referenced by later turns; every query is scoped by `user_id`, and deleting a conversation cascades its turns. `question_logs` still stores **category only** and `generation_logs` still stores provider/model/token metadata only. `answer_cache` stores answers only for standalone questions and is keyed by normalized question + corpus version.
 
 ---
 
@@ -223,7 +244,7 @@ sequenceDiagram
 8. **Rerank + ground** — an optional provider-agnostic reranker (Jina/Cohere/LLM/none) reorders the 12 candidates; any error or missing key falls back silently to RRF order. A candidate survives if **either** `similarity >= MIN_SIMILARITY` (0.625) **or** `rerankScore >= MIN_RERANK_SCORE` (0.30). Sibling `(part n/m)` chunks are capped per provision for diversity, then the final `RETRIEVE_FINAL_K=4` are taken. Zero survivors → structured refusal, no generation call. The floor is applied before the final slice, so a boosted low-score chunk can never occupy a slot and then be filtered out.
 9. **Clarify** — if the classifier returned `unclear`, or a `general_rights` question is within `RETRIEVAL_AMBIGUITY_MARGIN` of the floor / a near-tie, return **one** clarifying question and make **zero** generation calls. The category is logged as `unclear`.
 10. **Generate** — the prompt contains the grounded excerpts with exact `CITATION:` lines plus the short conversation context. The provider chain is Groq `gpt-oss-120b` → Groq `gpt-oss-20b` → Gemini Flash Lite → OpenRouter `:free`; Groq uses strict `json_schema`, the others use JSON mode plus the same Zod validation. Budget: `CHAT_MAX_COMPLETION_TOKENS=1200`, `CHAT_REASONING_EFFORT=low` for gpt-oss, `GEMINI_MAX_OUTPUT_TOKENS=2048`, `GEMINI_THINKING_LEVEL=LOW`.
-11. **Validate + verify + stream** — Zod checks the answer contract; one stricter retry, then a safe failure answer. `lib/verify-answer.ts` drops unretrieved claims/sources and may do one repair call; verified sections are emitted as NDJSON and rendered by `components/chat-area.tsx`.
+11. **Validate + verify + stream** — Zod checks the answer contract; one stricter retry, then a safe failure answer. `lib/verify-answer.ts` drops unretrieved claims/sources and may do one repair call; verified sections are emitted as NDJSON and rendered by `components/chat-area.tsx`. Stage events (`cache → understand → search → ground → write → verify`) are streamed from `lib/ask-pipeline.ts` as they happen, so the UI shows live progress during retrieval and generation; an 8s ping keeps the connection alive.
 12. **Log (generation)** — provider, model, status, token counts and latency go to `generation_logs`; no question or answer text.
 13. **Cache store** — only a standalone, verified success is written to `answer_cache` with the current corpus version and TTL. Refusals, clarifications and failures are never stored.
 14. **Timing** — a `[ask] timing` line records rewrite/classify/retrieve/generate/total ms and provider/model, never the question.
@@ -273,13 +294,15 @@ After Zod validation and **before streaming**, `lib/verify-answer.ts` checks eve
 
 On the 2026-11-28 full eval the verifier found **3/3 valid citations** on the sampled answer and **100% validity across 23 generated answers**, with no drops or repair calls. Citation matching is intentionally more lenient than character-exact: a sub-clause citation is accepted when its base provision was retrieved; it does not verify the sub-clause number itself.
 
-### Conversation memory (Phase 6)
+### Conversation memory (Phase 6 + Phase 9.1)
 
-- The client sends at most **3** prior turns as `{question, situation_summary}` — never full answers. Both fields are capped at 500 characters and validated by Zod server-side.
-- With history, a cheap classifier-model call (`lib/rewrite.ts`, `REWRITE_MAX_TOKENS=200`) rewrites the follow-up into a standalone question for classification and retrieval. If that call fails, the original follow-up is used.
+- **Saved chats (Phase 9.1).** `conversations` + `conversation_turns` store the signed-in user's chats so the sidebar survives a refresh, a new browser/device can restore them, and later turns can reference earlier ones. The client keeps a localStorage mirror for instant rendering and offline fallback; the server is authoritative.
+- **Memory context.** When the client sends a `conversationId`, the server ignores the client `history` array and loads up to `MEMORY_MAX_TURNS` (default **10**) prior **successful** turns as `{question, situation_summary}` — never full answers. The client `history` array (max 3) remains the fallback for the first turn of a not-yet-synced local conversation.
+- With history, a short structured rewrite (`lib/rewrite.ts`, `REWRITE_MAX_TOKENS=200`) turns the follow-up into a standalone question for classification and retrieval. It now uses the same cross-provider chain as generation (Groq → Gemini Flash Lite → OpenRouter), so a failed Groq key no longer disables follow-ups. If every provider fails, the original follow-up is used.
 - The final answer prompt receives the short summary history for context.
-- Nothing is persisted server-side: no history table, no question text in logs. “New conversation” clears the client state; logout unmounts the chat and clears it too.
-- The client truncates history fields before sending, so a long prior summary cannot exceed the server caps.
+- **Saving.** After a completed answer, the client appends the turn to `/api/conversations/:id/turns` using a stable `clientTurnId`, so retries are idempotent. Prior unsynced local turns are backfilled on the first save.
+- **Deleting.** Per-conversation delete and “Clear all chats” call `/api/conversations` and cascade the turns; the local mirror is cleared too. Deleting is a two-step confirm in the sidebar.
+- `question_logs` and `generation_logs` remain text-free; the saved conversation tables are the only place question/answer text lives, and only for signed-in users who can delete it.
 
 ### Rate limiting & caching (Phase 7)
 
@@ -304,7 +327,7 @@ On the 2026-11-28 full eval the verifier found **3/3 valid citations** on the sa
 
 - `app/api/ask` uses `maxDuration=60`; the observed full-pipeline average is ~2.9–3.5 s and the slowest stage is generation. This fits Vercel Hobby/Pro.
 - `app/api/admin/upload` uses `maxDuration=120`. Hobby caps Node functions at 60 s; use Pro/Fluid Compute for large single documents, or bulk-load via `pnpm ingest` (recommended).
-- Run `pnpm db:migrate` on deploy; it applies `schema.sql` plus migrations 001–005 and records them in `schema_migrations`.
+- Run `pnpm db:migrate` on deploy; it applies `schema.sql` plus migrations 001–006 and records them in `schema_migrations`.
 - Put all `.env.example` values into the hosting provider’s environment settings. `ADMIN_SEED_EMAIL`/`ADMIN_SEED_PASSWORD` are only for `pnpm db:seed`; rotate the admin password by updating the env value and re-running the seed.
 - `[ask] timing` logs rewrite/classify/retrieve/generate/total ms and provider/model (never question text). Set `TIMING_LOGS=false` to silence them.
 - No separate cron is required: rate-limit and cache cleanup are opportunistic. A dashboard cron can be added later without changing the request path.
@@ -333,126 +356,19 @@ On the 2026-11-28 full eval the verifier found **3/3 valid citations** on the sa
 8. `pnpm dev` → http://localhost:3000
 9. `pnpm test` — chunker, citation, tagging, retry, RRF, reranker, generation-chain, unclear-path, citation-verifier, memory, rate-limit and cache tests (78 tests).
 
-## Environment variables
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `DATABASE_URL` | — | Neon pooled Postgres connection |
-| `GROQ_API_KEY` | — | Generation + classification |
-| `CHAT_MODEL_PRIMARY` | `openai/gpt-oss-120b` | Answer generation primary |
-| `CHAT_MODEL_FALLBACKS` | `openai/gpt-oss-20b` | Comma-separated Groq fallback chain |
-| `CLASSIFIER_MODEL` | `openai/gpt-oss-20b` | Inconclusive-question classifier |
-| `CHAT_MAX_COMPLETION_TOKENS` | `1200` | Groq generation output cap |
-| `CHAT_REASONING_EFFORT` | `low` | gpt-oss reasoning effort |
-| `CLASSIFIER_MAX_TOKENS` | `800` | Classifier output cap |
-| `GROQ_MAX_RETRY_WAIT_MS` | `15000` | Longest 429 wait retried inline |
-| `GEMINI_API_KEY` | — | Embeddings + Gemini fallback chat |
-| `GEMINI_CHAT_MODEL` | `gemini-3.5-flash-lite` | Cross-provider chat fallback |
-| `GEMINI_MAX_OUTPUT_TOKENS` | `2048` | Gemini output cap (thinking shares it) |
-| `GEMINI_THINKING_LEVEL` | `LOW` | Gemini thinking level |
-| `OPENROUTER_API_KEY` | — | Last-resort chat fallback |
-| `OPENROUTER_CHAT_MODEL` | `meta-llama/llama-3.3-70b-instruct:free` | OpenRouter `:free` model |
-| `PROVIDER_MAX_RETRIES` | `1` | 429/5xx retries for Gemini/OpenRouter |
-| `PROVIDER_RETRY_BASE_MS` | `1000` | Provider backoff base |
-| `PROVIDER_MAX_RETRY_WAIT_MS` | `8000` | Longest inline fallback-provider wait |
-| `PROVIDER_TIMEOUT_MS` | `30000` | Per-provider request timeout |
-| `EMBEDDING_MODEL` | `gemini-embedding-001` | Embedding model |
-| `EMBEDDING_DIM` | `768` | Matryoshka output dim; must match the column |
-| `EMBEDDING_BATCH_SIZE` | `100` | Texts per Gemini batch call |
-| `EMBEDDING_MAX_RETRIES` | `4` | Retries on Gemini 429/5xx |
-| `EMBEDDING_RETRY_BASE_MS` | `1000` | Base for exponential backoff |
-| `EMBEDDING_MAX_RETRY_WAIT_MS` | `30000` | Longest inline Gemini wait |
-| `CHUNK_TARGET_CHARS` | `1400` | Preferred chunk size |
-| `CHUNK_HARD_CAP_CHARS` | `2400` | Hard chunk cap |
-| `RETRIEVE_VECTOR_K` | `15` | Vector candidates |
-| `RETRIEVE_TEXT_K` | `15` | Full-text candidates |
-| `RETRIEVE_FUSED_K` | `12` | RRF candidates sent to the reranker |
-| `RETRIEVE_FINAL_K` | `4` | Final chunks in the prompt |
-| `RETRIEVE_MAX_PER_PROVISION` | `1` | Diversity cap for `(part n/m)` siblings |
-| `RRF_K` | `60` | Reciprocal Rank Fusion constant |
-| `CITATION_K` | `5` | Explicit-citation matches forced into the set |
-| `RETRIEVAL_AMBIGUITY_MARGIN` | `0.005` | Clarify when a general-rights top score is this close to the floor |
-| `RETRIEVAL_AMBIGUITY_GAP` | `0.003` | Clarify when the top two similarities are this close |
-| `TOPIC_TAG_BOOST` | `0.02` | Additive cosine boost for tagged chunks |
-| `MIN_SIMILARITY` | `0.625` | Vector grounding floor |
-| `MIN_RERANK_SCORE` | `0.30` | Reranker grounding floor (either/or) |
-| `RERANK_PROVIDER` | `jina` | `jina` / `cohere` / `llm` / `none` |
-| `RERANK_TIMEOUT_MS` | `8000` | Reranker timeout before RRF fallback |
-| `RERANK_LLM_MAX_TOKENS` | `800` | LLM reranker output cap |
-| `JINA_API_KEY` | — | Jina reranker key (free tier) |
-| `JINA_RERANK_MODEL` | `jina-reranker-v3.5` | Jina reranker model |
-| `COHERE_API_KEY` | — | Cohere reranker key (trial) |
-| `COHERE_RERANK_MODEL` | `rerank-v3.5` | Cohere reranker model |
-| `CITATION_SUPPORT_MIN_OVERLAP` | `0.15` | Minimum lexical overlap before flagging weak support |
-| `CITATION_REPAIR_ENABLED` | `true` | One regeneration when citations are unsupported |
-| `REWRITE_MAX_TOKENS` | `200` | Follow-up rewrite output cap |
-| `RATE_USER_PER_MINUTE` | `10` | Per-user minute limit |
-| `RATE_USER_PER_DAY` | `60` | Per-user daily limit |
-| `RATE_IP_PER_MINUTE` | `20` | Per-IP minute limit |
-| `RATE_IP_PER_DAY` | `150` | Per-IP daily limit |
-| `GROQ_GLOBAL_REQUESTS_PER_MINUTE` | `30` | Shared Groq request budget |
-| `GROQ_GLOBAL_REQUESTS_PER_DAY` | `1000` | Shared Groq daily request budget |
-| `GROQ_GLOBAL_TOKENS_PER_MINUTE` | `8000` | Shared Groq TPM budget |
-| `GROQ_GLOBAL_TOKENS_PER_DAY` | `200000` | Shared Groq daily token budget |
-| `GROQ_ESTIMATED_TOKENS_PER_REQUEST` | `3000` | Pre-flight token reservation |
-| `GEMINI_GLOBAL_REQUESTS_PER_MINUTE` | `15` | Shared Gemini request budget |
-| `GEMINI_GLOBAL_REQUESTS_PER_DAY` | `500` | Shared Gemini daily request budget |
-| `ANSWER_CACHE_ENABLED` | `true` | Standalone-question cache |
-| `ANSWER_CACHE_TTL_HOURS` | `24` | Cache TTL |
-| `TIMING_LOGS` | `true` | Emit `[ask] timing` stage logs |
-| `ADMIN_SEED_EMAIL` | — | Admin seed email (env only) |
-| `ADMIN_SEED_PASSWORD` | — | Admin seed password (env only, never committed) |
-| `EVAL_DELAY_MS` | `0` | Optional pacing between eval questions |
 
-## Current feature status
+## Chat UI
 
-> **Phase-by-phase explanation:** what was built in each step and why, the data flow, the eval history and the testing checklist are documented in `Roadmap.md`. This table is the quick status view.
+- `/chat` is a full-height, two-column workspace: a local conversation sidebar on desktop (drawer on mobile), the transcript, and a sticky composer.
+- `/api/ask` opens the NDJSON stream **before** running the pipeline and emits `stage` events (`cache → understand → search → ground → write → verify`) plus an 8-second `ping`. The client renders a live stage trail with per-stage detail and elapsed time, so a slow provider is visible instead of an opaque skeleton.
+- Composer: Enter sends, Shift+Enter adds a line, `/` focuses the composer, the textarea auto-grows, the question is capped at 1,000 characters, and **Stop** aborts the request with `AbortController`.
+- Answers: grounded / refusal / clarification badges, per-answer elapsed time and cache indicator, copy answer, copy citation, ask again, contextual follow-up chips, and a collapsible “How this answer was built” trace. Sections fade in one after another.
+- Sidebar: conversation titles from the first question, relative timestamps, two-step delete, clear all, and export the transcript as Markdown. Chats are saved to the signed-in account (`conversations` / `conversation_turns`) and mirrored in `localStorage` for instant rendering/offline fallback; the header shows how many saved turns are in memory. Deleting a chat removes both copies.
+- Behaviour: auto-scroll only while pinned to the bottom, with a “Latest” jump button; inline stopped/error cards have retry; `aria-live` status; reduced-motion respected.
+- Note: Groq does not combine structured output with token streaming, so generation itself is non-streaming. The app streams **pipeline stages** live and then reveals the validated sections; it does not fake token-by-token model output.
 
-| Feature | Status |
-|---|---|
-| Project scaffold (Next.js 16, Tailwind, shadcn, pnpm) | ✅ done |
-| Env template + models: Groq (chat/classify) + Gemini (embed + fallback chat) + OpenRouter | ✅ done |
-| DB schema + migration (pgvector, FTS tsvector, corpus metadata, generation logs, rate limits, cache, migrations runner) | ✅ Phase 1–7 |
-| Seed: admin account (`pnpm db:seed`) | ✅ done |
-| Auth (plain email+password signup, login, logout, DB sessions, `proxy.ts` gate) | ✅ done — tested |
-| Groq + Gemini clients, law chunker, ingestion CLI | ✅ done — 24 chunks ingested |
-| Seed corpus (Constitution Bill of Rights subset, NPS Act, Traffic Act, IPOA Act) | ✅ done — needs periodic re-verification vs kenyalaw.org |
-| `/api/ask` retrieval → grounding → generation → verification pipeline | ✅ done — tested (grounded, refusal, 401, 403 paths) |
-| Chat UI (login, quick scenarios, streamed structured answer, citations) | ✅ done |
-| Admin upload flow + usage dashboard | ✅ done — tested (upload, list, delete) |
-| Admin upload tags, required `last_verified`, atomic replace-by-title | ✅ Phase 2 |
-| Gemini embedding retry/backoff (429/5xx, Retry-After, retryDelay) | ✅ Phase 2 |
-| Pipeline extraction with diagnostics | ✅ Phase 0 |
-| Eval harness (`pnpm eval`) + 30-question golden set | ✅ Phase 0 — full pipeline baseline recorded via the Gemini fallback |
-| Unit tests (chunker, citation, tagging, retry, RRF, rerank, generation, unclear, verifier, memory, limits, cache) | ✅ 78 passing |
-| PDF → draft markdown converter + manifest + report | ✅ Phase 1 — 4 PDFs confirmed, 979 draft provisions generated |
-| Per-chunk tags, corpus_version, content_hash, unique provision key | ✅ Phase 1 |
-| Full PDF corpus reviewed and ingested | ⬜ pending manual review of `corpus/drafts/` |
-| Safe idempotent ingestion (embed-first replace-by-title, batched inserts) | ✅ Phase 2 |
-| Hybrid retrieval (vector + FTS + citation shortcut + RRF) | ✅ Phase 3 |
-| Per-provision diversity (`(part n/m)` cap) | ✅ Phase 3 |
-| Reranker providers (Jina/Cohere/LLM/none) + RRF fallback | ✅ Phase 3 — active once a key is configured |
-| Best-of grounding floor recalibration (0.625 vector / 0.30 rerank) | ✅ Phase 3 |
-| Recalibrate retrieval on the full corpus | ⬜ after draft review/ingestion |
-| Cross-provider generation (Groq → Gemini Flash Lite → OpenRouter) | ✅ Phase 4 — Gemini path exercised |
-| Generation budget (1200 Groq tokens, low reasoning, Gemini 2048/low thinking) | ✅ Phase 4 |
-| Provider/model/token logging + dashboard section | ✅ Phase 4 |
-| Real `unclear` classifier + ambiguity check + one clarifying question | ✅ Phase 4 |
-| Mechanical citation verification (drop unretrieved citations, rebuild sources) | ✅ Phase 5 |
-| One citation repair retry + lexical support check | ✅ Phase 5 |
-| Stateless 3-turn memory ({question, situation_summary} only) | ✅ Phase 6 |
-| Follow-up rewrite + “New conversation” reset | ✅ Phase 6 |
-| Postgres rate limits (user/IP/shared Groq + Gemini budgets) | ✅ Phase 7 |
-| Standalone-question answer cache + corpus-version invalidation | ✅ Phase 7 |
-| Stage timing logs + deploy notes | ✅ Phase 8 |
-| `Roadmap.md` phase status + testing checklist | ✅ Phase 8 |
-| Next.js 16.4.6 security upgrade | ✅ in `security/next-16.4.6` worktree — not merged into this checkout |
 
-## Auth
-
-Plain email + password signup (`/signup`) and login (`/login`), logout. DB sessions: a 32-byte token in an httpOnly cookie (`sheria_session`); only its SHA-256 hash is stored in `sessions`. `proxy.ts` does optimistic redirects; route handlers and server pages re-verify. Admin role via `users.role` — the admin account is seeded from `ADMIN_SEED_EMAIL` / `ADMIN_SEED_PASSWORD`, which live only in gitignored `.env`. There is no invite-code gate.
-
-**Password rotation:** update `ADMIN_SEED_PASSWORD` and re-run `pnpm db:seed`. The plaintext never belongs in the repo, README, or Blueprint.
 
 ## AI models (change via env vars, never hard-coded)
 
@@ -600,28 +516,10 @@ The last row is the deliberate tradeoff: 0.616 sits below the false accepts, so 
 - Gemini retries are bounded; a long advertised wait aborts the ingest safely (the old document is untouched) rather than hanging the CLI.
 - Rate limiting is Postgres-backed, but fails open if the rate-limit database query itself fails. The Groq token budget is a pre-flight estimate (`GROQ_ESTIMATED_TOKENS_PER_REQUEST`), not actual token accounting.
 - The answer cache only serves standalone questions (no history), has a 24h TTL and is keyed by corpus version; the first request for a scenario still pays full retrieval/generation cost.
-- Conversation memory is client-only: it resets on refresh, “New conversation” and logout, and is never persisted server-side. The follow-up rewrite uses the Groq classifier model; if Groq is unavailable it falls back to the original follow-up text while still passing summaries into the final prompt.
+- Chat transcripts are saved to the signed-in account (`conversations` / `conversation_turns`) so they survive refresh/new device and can be referenced by later turns; the client also keeps a localStorage mirror. Delete a conversation or “Clear all chats” to remove them. The 10-turn memory limit is configurable via `MEMORY_MAX_TURNS`. The follow-up rewrite uses the cross-provider chain (Groq → Gemini → OpenRouter), so it keeps working when Groq is unavailable.
 - `/api/ask` is capped at 60s and observes ~2.9–3.5s in the eval; `/api/admin/upload` is capped at 120s and may need a Pro/Fluid plan for very large single documents. Bulk loading remains CLI-only.
 - The full evaluation generated through Gemini 3.5 Flash Lite because Groq returned `401`. The Groq generation path and OpenRouter fallback remain unexercised until those keys are valid.
 - Gemini free-tier rate limits apply; the full eval was paced at 3 seconds between questions.
-- The classifier still uses Groq only. With the current key expired, non-keyword questions fall back to `general_rights`; the follow-up rewrite also falls back to the original question. The keyword lexicon covers the common English/Sheng/Swahili scenarios, but the Groq classifier/rewrite paths are unmeasured until the key is replaced.
+- The classifier still uses Groq only. With the current key expired, non-keyword questions fall back to `general_rights`; the **follow-up rewrite now uses the cross-provider chain** (verified with Gemini: “What about at night?” became a grounded traffic-stop question using saved memory). The keyword lexicon covers the common English/Sheng/Swahili scenarios, but the Groq classifier path is unmeasured until the key is replaced.
 - The Next.js 16.4.6 security upgrade is committed in the `security/next-16.4.6` worktree but is not merged into this checkout.
 
-## Changelog
-
-- **2026-11-28** — **Phase 8:** deploy readiness. Added `[ask] timing` stage logs (rewrite/classify/retrieve/generate/total, provider/model, no text), documented `maxDuration` (60s ask, 120s admin upload) and Vercel plan implications, confirmed migrations/seed/env deploy steps, and added `Roadmap.md`. Final eval: **96.7% overall, 95.8% in-scope, 100% out-of-scope refusal, 100% citation validity, 930.5 tokens/request, 2,903 ms**; 78 tests pass.
-- **2026-11-28** — **Phase 7:** Postgres rate limits + answer cache. Replaced the in-memory limiter with `rate_limits` atomic counters for user/IP and shared Groq request/token + Gemini request budgets; 429 now carries `Retry-After`. Added `answer_cache` for standalone questions keyed by normalized question + `corpus_version`, TTL 24h, verified-success only, cache hits still log the category. Cache/rate-limit probes verified a 429 and a zero-generation cache hit.
-- **2026-11-28** — **Phase 6:** stateless conversation memory. The client sends up to 3 prior `{question, situation_summary}` turns (500-char caps); a cheap classifier-model rewrite turns follow-ups into standalone retrieval questions; the final prompt includes the short summaries; nothing is persisted server-side. Added “New conversation” reset. 78 tests pass after the memory/limit/cache suites.
-- **2026-11-28** — **Phase 5:** mechanical citation verification. Added `lib/verify-answer.ts`, which runs after Zod and before streaming: every right/power claim and every `sources` entry is matched against the final grounded chunks; unretrieved citations are dropped, the source list is rebuilt, and if every claim is dropped (or no source survives) the pipeline withholds the answer with `CITATION_FAILED_ANSWER` / `done: citation_failed`. A single repair regeneration is attempted when unsupported citations exist (`CITATION_REPAIR_ENABLED`), keeping the better original/repair. Added a stopword/suffix-stem lexical support check (`CITATION_SUPPORT_MIN_OVERLAP=0.15`); weak support is flagged in `confidence_note`, not dropped. Diagnostics/eval now report `totalCitations`, `validCitations`, drops, weak claims and repair status. Full eval: **96.7% overall, 95.8% in-scope, 100% out-of-scope refusal, 100% mechanical citation validity, 932 tokens/request, 3,113 ms**; no drops or repair calls on this set. 66 tests pass.
-- **2026-11-28** — **Phase 4:** cross-provider generation + real `unclear` path. Added `lib/generate.ts` (Groq strict JSON → Gemini 3.5 Flash Lite JSON mode → OpenRouter `:free`), with provider-aware retry/timeout/429 handling and fallback. Reduced the Groq budget to 1200 tokens with `reasoning_effort=low`; Gemini uses 2048 output tokens and `thinkingLevel=LOW` to stop JSON truncation. Added `generation_logs` (`003_generation_logs.sql`) with provider/model/status/tokens/latency only, plus a dashboard section. The classifier enum now includes `unclear`, and `general_rights` questions near the floor/near-ties return one clarifying question with zero generation calls. Full eval (Gemini fallback because the Groq key is expired): **96.7% overall, 95.8% in-scope, 100% out-of-scope refusal, 100% citation validity, 926 tokens/request, 3,517 ms**. 55 tests pass.
-- **2026-11-28** — **Phase 3:** hybrid retrieval. Added a generated `search_vector` (weighted section reference + body) with a GIN index (`db/migrations/002_hybrid_search.sql`). Retrieval now merges vector top-15, full-text top-15 and an explicit-citation shortcut (`Article N`, `Section N`, `Cap N`) with Reciprocal Rank Fusion (k=60), reranks up to 12 candidates through a provider-agnostic `lib/rerank.ts` (`jina` default, `cohere`, `llm`, `none`), applies a best-of grounding floor (`MIN_SIMILARITY=0.625` or `MIN_RERANK_SCORE=0.30`) **before** the final slice, caps `(part n/m)` siblings per provision, and takes final K=4. Reranker errors/missing keys fall back to RRF with a throttled warning. Eval: **90% → 96.7%** overall, **50% → 100%** out-of-scope refusals, 95.8% in-scope (one borderline traffic question refused by the conservative floor), 1,176 ms average. The baseline ran without a Jina/Cohere key, so it measures hybrid + RRF, not reranking. 41 tests pass.
-- **2026-11-28** — **Phase 2:** ingestion is now safe and idempotent. `ingestDocument` chunks/embeds first, then in one transaction deletes any source with the same title (cascade) and bulk-inserts all chunks via `jsonb_to_recordset` — a failed embed or transaction leaves the old document untouched. CLI and admin upload share the path; admin upload now requires `last_verified_date`, accepts tags, and the UI reports Replaced vs Added truthfully. Gemini embeddings retry 429/5xx using `Retry-After`/`retryDelay` with capped exponential backoff (`EMBEDDING_MAX_RETRIES`, `EMBEDDING_RETRY_BASE_MS`, `EMBEDDING_MAX_RETRY_WAIT_MS`). Verified two consecutive ingests stay at 4 sources / 24 chunks, and a deliberately failed replacement preserves the previous source. Eval unchanged at 90% / 100% hit@6 / 50% out-of-scope refusal; 28 tests pass.
-- **2026-11-28** — **Phase 1:** confirmed the four source PDFs (Constitution 2010, NPS Act Cap. 84, Traffic Act Cap. 403, Criminal Procedure Code Cap. 75) and added `scripts/pdf-to-md.ts` + `corpus-pdf/manifest.json`; generated **979 draft provisions** in `corpus/drafts/` (review-only, excluded from ingestion). Added `db/migrations/001_corpus_metadata.sql` + migration runner, `law_sources.corpus_version`, `law_chunks.content_hash`, a unique `(source_id, section_reference)` index, per-chunk keyword tagging (`lib/tagging.ts`), and a tags field on admin upload. Re-ingested the 24-chunk seed corpus. Eval unchanged at 90% overall / 100% hit@6 / 50% out-of-scope refusal (drafts not ingested); 23 tests pass. Next.js 16.4.6 security upgrade committed in the separate `security/next-16.4.6` worktree.
-- **2026-11-28** — **Phase 0:** added `scripts/eval.ts` + 30-question `eval/questions.json`; extracted the request flow into `lib/ask-pipeline.ts` with diagnostics; added `lib/citations.ts` + 15 unit tests; Groq client now reports usage, honors `retry-after`/`x-ratelimit-reset-*`, and retries a 429 once only for short waits. Retrieval-only baseline: 90% overall, 100% hit@6, 100% in-scope, 50% out-of-scope refusal. Full baseline blocked by expired `GROQ_API_KEY`. README gained architecture, data-model and pipeline diagrams; `.env.example` removed stale llama models and unused vars; Blueprint corrected (768-dim, chunk wording, plaintext password removed).
-- **2026-10-23** — Dev-leftover cleanup: removed `scripts/chunk-check.ts` + stray output file, dropped the unused `invite_codes` table from the schema and the live DB, and tightened the `source_type` CHECK constraint (removed the leftover `'test'` value). Blueprint §6.2/README updated; app re-verified.
-- **2026-10-23** — End-to-end verified: grounded ask with citations, no-grounding refusal (threshold calibrated to 0.58), 401/403 guards, admin upload/sources/delete, dashboard. Removed invite-code requirement per owner decision (normal signup; Blueprint §5 updated to match). Model chain updated after Groq withdrew the llama models — classifier/fallback now `openai/gpt-oss-20b`; blueprint security notes updated. Migration/seed/ingest all pass; lint, typecheck and build clean (15 routes).
-- **2026-10-23** — Built `/api/ask` full 10-step pipeline + streaming NDJSON renderer, chat UI, admin dashboard/upload, rate limiter; ingested 24-chunk seed corpus (Gemini embeddings); README/Blueprint converted from OpenRouter to Groq per owner decision.
-- **2026-10-23** — Schema + pgvector migration live on Neon; admin seeded; auth (signup/login/logout/me + DB sessions + `proxy.ts`) built; Groq/Gemini model layer, law chunker, ingestion CLI built.
-- **2026-10-23** — Provider decision: Groq replaces OpenRouter for chat/classification (Groq has no embeddings API); Gemini embeddings (free tier, 768-dim) chosen for vector search.
-- **2026-10-23** — Added `.env.example`; README rewritten from template boilerplate.
-- **2026-10-23** — Scaffolded from Next.js 16 + shadcn (radix-maia) template.
